@@ -231,8 +231,8 @@ def table(cards):
             ("90d", "nosort"), ("Total", "n")]
     th = "".join(f'<th class="{cls}">{h}</th>' for h, cls in head)
     return f"""<section class="panel"><div class="ph"><h2>Watchlist</h2>
-<input id="q" type="search" placeholder="Search" aria-label="Search card"></div>
-<div class="tw"><table id="wl"><thead><tr>{th}</tr></thead><tbody>{''.join(rows)}</tbody></table></div></section>"""
+<input class="q" type="search" data-for="wl" placeholder="Search" aria-label="Search card"></div>
+<div class="tw"><table id="wl" class="sortable"><thead><tr>{th}</tr></thead><tbody>{''.join(rows)}</tbody></table></div></section>"""
 
 
 def cheap_html(cheap):
@@ -246,6 +246,91 @@ def cheap_html(cheap):
 <div class="tw"><table><thead><tr><th>Card · printing</th><th class="n">Qty</th><th class="n">Price</th><th>Store</th></tr></thead>
 <tbody>{items}</tbody></table></div></details>"""
 
+
+# ---------- portfolio tab ----------
+def _pf_printing(r):
+    parts = [x for x in (r["set_code"], f"#{r['number']}" if r["number"] else None) if x]
+    foil = '<span class="badge2">FOIL</span>' if r["foil"] else ""
+    return " · ".join(esc(x) for x in parts) + foil
+
+
+def _pf_details(r):
+    if r.get("ticket"):
+        return "Event Ticket: 1 Tix each"
+    if "low" not in r:
+        return "No price history yet"
+    lines = [f"12m: low {f2(r['low'])} · median {f2(r['median'])} · high {f2(r['high'])}",
+             f"From high {f2(r['drawdown'])}%" + (f" · trend {TREND[r['trend']][2]}" if r.get("trend") else "")]
+    if r.get("factor"):
+        lines.append(f"Before Cardhoarder data: GoatBots adjusted x{f2(r['factor'])}")
+    return esc(chr(10).join(lines))
+
+
+def _tix_pct(change, total):
+    """'+12.30 Tix ▲ 2.1%' for a % change of a value that is worth 'total' today."""
+    if change is None:
+        return '<span class="muted">–</span>'
+    diff = total - total / (1 + change / 100)
+    cls = "up" if diff > 0 else "down" if diff < 0 else "muted"
+    return f'<span class="{cls}">{"+" if diff > 0 else "−" if diff < 0 else ""}{f2(abs(diff))}</span> <small>Tix</small> {pct_html(change)}'
+
+
+def portfolio_html(pf):
+    if not pf:
+        return """<p class="muted">No collection file. Export your collection from MTGO as a <code>.dek</code> file
+(e.g. <code>Full Trade List.dek</code>) and drop it in <code>data/</code>.</p>"""
+    ch, total = pf["change"], pf["total"]
+    mover = lambda r: (f'{esc(r["card"])} {pct_html(r["change"][30])}' if r else "–")
+    tiles_ = f"""<div class="tiles t4">
+<div class="tile" title="Cardhoarder sell price: what it would cost to buy this collection. Bots pay less.">
+<div class="tl">Portfolio value</div><div class="tv">{f2(total)} <small>Tix</small></div>
+<div class="tsub">{pf['qty']:,} cards · {pf['unique']} printings</div></div>
+<div class="tile"><div class="tl">Last 30 days</div><div class="tv sm">{_tix_pct(ch.get(30), total)}</div>
+<div class="tsub">7 days: {_tix_pct(ch.get(7), total)}</div></div>
+<div class="tile"><div class="tl">Last 12 months</div><div class="tv sm">{_tix_pct(ch.get(365), total)}</div>
+<div class="tsub">90 days: {_tix_pct(ch.get(90), total)}</div></div>
+<div class="tile" title="Largest 30-day change in Tix (price change x quantity)"><div class="tl">Biggest moves (30d)</div>
+<div class="mv">{mover(pf['gainer'])}</div><div class="mv">{mover(pf['loser'])}</div></div>
+</div>"""
+    vals = sorted(v for _, v in pf["pts"])
+    cov = "" if pf["coverage"] >= 99.5 else (f"Only {f2(pf['coverage'])}% of today's value has 30+ days of history; "
+                                             "printings with less are held at their first known price.")
+    graph = f"""<h2 class="sec">Value over 12 months</h2><section class="panel pfchart"><div class="chartbox">
+{chart(dict(pts=pf['pts'], median=vals[len(vals) // 2], card='Portfolio'), W=1100, H=200)}<div class="tip" hidden></div></div>
+<p class="fine">Today's holdings at each day's price: it shows how prices moved, not your buys and sells.
+{cov}</p></section>"""
+    rows = []
+    for r in pf["rows"]:
+        hist = "low" in r
+        c30 = (r.get("change") or {}).get(30)
+        rows.append(f"""<tr title="{_pf_details(r)}">
+<td class="nm" data-v="{esc(r['card'])}" data-img="{esc(r['img'] or '')}">{esc(r['card'])}<small>{_pf_printing(r)}</small></td>
+<td class="n" data-v="{r['qty']}">{r['qty']}</td>
+<td class="n" data-v="{r['price']}">{f2(r['price'])}</td>
+<td class="n" data-v="{'' if c30 is None else c30}">{pct_html(c30)}</td>
+<td data-v="{(r['price'] - r['low']) / ((r['high'] - r['low']) or 1) if hist else ''}">{range_bar(r) if hist else ''}</td>
+<td>{spark(r['pts']) if len(r['pts']) > 1 else ''}</td>
+<td class="n" data-v="{r['total']}">{f2(r['total'])}</td>
+<td class="n" data-v="{r['share']}">{f2(r['share'])}%<div class="bar" style="width:{min(100, r['share'] / (pf['rows'][0]['share'] or 1) * 100):.1f}%"></div></td>
+</tr>""")
+    head = [("Card", ""), ("Qty", "n"), ("Price", "n"), ("30d", "n"), ("12m range", ""), ("90d", "nosort"),
+            ("Total", "n"), ("Share", "n")]
+    th = "".join(f'<th class="{cls}">{h}</th>' for h, cls in head)
+    table_ = f"""<h2 class="sec">Holdings</h2><section class="panel"><div class="ph"><h2>{pf['unique']} printings</h2>
+<input class="q" type="search" data-for="pf" placeholder="Search" aria-label="Search card"></div>
+<div class="tw"><table id="pf" class="sortable"><thead><tr>{th}</tr></thead><tbody>{''.join(rows)}</tbody></table></div></section>"""
+    unp = ""
+    if pf["unpriced"]:
+        items = "".join(f'<tr><td class="nm">{esc(r["card"])}<small>{_pf_printing(r)}</small></td>'
+                        f'<td class="n">{r["qty"]}</td><td class="muted">{esc(r["why"])}</td></tr>' for r in pf["unpriced"])
+        unp = f"""<details class="panel cheap"><summary><b>Unpriced</b> · {len(pf['unpriced'])} printings
+<span class="muted">left out of the total</span></summary>
+<div class="tw"><table><thead><tr><th>Card · printing</th><th class="n">Qty</th><th>Reason</th></tr></thead>
+<tbody>{items}</tbody></table></div></details>"""
+    note = """<p class="notes">Value = today's Cardhoarder <b>sell</b> price of each exact printing (foils included), i.e. what
+it would cost to buy the collection again. Selling to bots pays less (there is no free source for buy prices).
+Event Tickets count 1 Tix each. Hover a row for the 12-month low, median and high.</p>"""
+    return tiles_ + graph + table_ + unp + note
 
 # ---------- style ----------
 FONTS = ('<link rel="preconnect" href="https://fonts.googleapis.com">'
@@ -272,6 +357,15 @@ main{max-width:1180px;margin:0 auto;padding:28px 28px 64px}
 .top{display:flex;align-items:baseline;gap:14px;margin-bottom:28px}
 .logo{font-weight:700;font-size:18px;letter-spacing:-.01em} .logo b{color:var(--accent);font-weight:700}
 .top .meta{margin-left:auto;color:var(--muted);font-size:13px}
+.tabs{display:flex;gap:4px;margin-left:24px}
+.tabs a{color:var(--muted);text-decoration:none;font-weight:500;padding:4px 12px;border-radius:8px}
+.tabs a:hover{color:var(--fg)} .tabs a[aria-current=page]{color:var(--fg);background:var(--surface);box-shadow:inset 0 0 0 1px var(--line)}
+.pfchart{padding:12px 16px 6px} .pfchart .fine{font-size:12.5px;color:var(--muted);margin:6px 0 4px}
+.bar{height:3px;border-radius:2px;background:var(--accent);min-width:1px;margin:4px 0 0 auto;max-width:70px}
+.tiles.t4{grid-template-columns:repeat(4,1fr)} .tv.sm{font-size:20px;margin-top:8px} .tv.sm small{font-size:13px}
+.tsub{font-size:13px;color:var(--muted);margin-top:4px} .tsub small{font-size:12px}
+.mv{font-size:13.5px;margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500}
+.badge2{font-size:11px;font-weight:600;color:var(--amber);border:1px solid var(--amber);border-radius:4px;padding:0 4px;margin-left:4px}
 h2{font-size:15px;font-weight:600;margin:0}
 .sec{margin:40px 0 14px}
 
@@ -321,8 +415,8 @@ h2{font-size:15px;font-weight:600;margin:0}
 
 /* ---- table */
 .ph{display:flex;align-items:center;justify-content:space-between;padding:12px 16px}
-#q{background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:6px 12px;width:200px;font:inherit}
-#q:focus{outline:2px solid var(--accent);outline-offset:-1px}
+.q{background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:6px 12px;width:200px;font:inherit}
+.q:focus{outline:2px solid var(--accent);outline-offset:-1px}
 .tw{overflow-x:auto}
 table{width:100%;border-collapse:collapse}
 th{background:var(--head);color:var(--muted);font-size:12px;font-weight:500;text-align:left;padding:9px 12px;
@@ -353,7 +447,7 @@ td.nm{font-weight:500}
 .notes code{font-size:12px;background:var(--neutral-bg);padding:1px 5px;border-radius:4px}
 .credit{font-size:12px;color:var(--muted);margin-top:28px;text-align:center} .credit a{color:inherit}
 
-@media (max-width:1100px){.opps{grid-template-columns:repeat(2,1fr)}.notes-body{grid-template-columns:1fr}}
+@media (max-width:1100px){.opps,.tiles.t4{grid-template-columns:repeat(2,1fr)}.notes-body{grid-template-columns:1fr}}
 @media (max-width:680px){.tiles,.opps{grid-template-columns:1fr}}
 """
 
@@ -385,15 +479,20 @@ document.querySelectorAll("svg.chart").forEach(svg=>{
   tip.style.left=Math.max(0,Math.min(px-tip.offsetWidth/2,cb.width-tip.offsetWidth))+"px";tip.style.top=(py-36)+"px"});
  svg.addEventListener("mouseleave",()=>{hv.setAttribute("visibility","hidden");tip.hidden=true});
 });
-// sortable columns + search
-const tb=document.querySelector("#wl tbody");
-document.querySelectorAll("#wl th").forEach((th,i)=>{ if(th.classList.contains("nosort"))return;
- th.addEventListener("click",()=>{const asc=th.getAttribute("aria-sort")!=="ascending";
-  document.querySelectorAll("#wl th").forEach(h=>h.removeAttribute("aria-sort"));th.setAttribute("aria-sort",asc?"ascending":"descending");
-  const val=tr=>{const td=tr.cells[i];if(!td)return "";const v=td.dataset.v??td.textContent;const n=parseFloat(v);return v===""?(asc?Infinity:-Infinity):isNaN(n)?v.toLowerCase():n};
-  [...tb.rows].sort((a,b)=>{const x=val(a),y=val(b);return (x>y?1:x<y?-1:0)*(asc?1:-1)}).forEach(r=>tb.appendChild(r))})});
-document.getElementById("q").addEventListener("input",e=>{const q=e.target.value.toLowerCase();
- [...tb.rows].forEach(r=>r.hidden=!r.cells[0].textContent.toLowerCase().includes(q))});
+// sortable columns + search (every table.sortable; a search box points to its table with data-for)
+document.querySelectorAll("table.sortable").forEach(tbl=>{const tb=tbl.tBodies[0],ths=tbl.querySelectorAll("th");
+ ths.forEach((th,i)=>{ if(th.classList.contains("nosort"))return;
+  th.addEventListener("click",()=>{const asc=th.getAttribute("aria-sort")!=="ascending";
+   ths.forEach(h=>h.removeAttribute("aria-sort"));th.setAttribute("aria-sort",asc?"ascending":"descending");
+   const val=tr=>{const td=tr.cells[i];if(!td)return "";const v=td.dataset.v??td.textContent;const n=parseFloat(v);return v===""?(asc?Infinity:-Infinity):isNaN(n)?v.toLowerCase():n};
+   [...tb.rows].sort((a,b)=>{const x=val(a),y=val(b);return (x>y?1:x<y?-1:0)*(asc?1:-1)}).forEach(r=>tb.appendChild(r))})})});
+document.querySelectorAll("input[data-for]").forEach(inp=>inp.addEventListener("input",e=>{const q=e.target.value.toLowerCase();
+ [...document.getElementById(inp.dataset.for).tBodies[0].rows].forEach(r=>r.hidden=!r.cells[0].textContent.toLowerCase().includes(q))}));
+// tabs: #wishlist / #portfolio (the hash keeps the tab on reload and makes it linkable)
+const showTab=()=>{const id=(location.hash.slice(1)||"wishlist");const ok=document.getElementById("tab-"+id)?id:"wishlist";
+ document.querySelectorAll(".tab").forEach(t=>t.hidden=t.id!=="tab-"+ok);
+ document.querySelectorAll(".tabs a").forEach(a=>a.setAttribute("aria-current",a.hash==="#"+ok?"page":"false"))};
+addEventListener("hashchange",showTab);showTab();
 """
 
 
@@ -413,24 +512,31 @@ What the bots pay for your cards (buy price) is not included.</p>
 </div></details>"""
 
 
-def render(cards, top, meta):
+def render(cards, top, meta, pf=None):
     cheap = [c for c in cards if not c["no_data"] and not c["monitored"]]
     cards = [c for c in cards if c["no_data"] or c["monitored"]]
     opps = "".join(opp_card(c, i + 1) for i, c in enumerate(top)) or \
         '<p class="muted">No card has a good price today.</p>'
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>MTGO Market · Wishlist</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>MTGO Market</title>
 {FONTS}<style>{CSS}</style></head><body>
 <main>
-<header class="top"><div class="logo">MTGO <b>Market</b></div><span class="meta">Updated {meta['generated']}</span></header>
+<header class="top"><div class="logo">MTGO <b>Market</b></div>
+<nav class="tabs"><a href="#wishlist">Wishlist</a><a href="#portfolio">Portfolio</a></nav>
+<span class="meta">Updated {meta['generated']}</span></header>
+<div class="tab" id="tab-wishlist">
 {tiles(cards, meta, cheap)}
 <h2 class="sec">Opportunities</h2>
 <div class="opps">{opps}</div>
 <h2 class="sec">All cards</h2>
 {table(cards)}
 {cheap_html(cheap)}
-<img id="cardpop" alt="">
 {NOTES}
+</div>
+<div class="tab" id="tab-portfolio" hidden>
+{portfolio_html(pf)}
+</div>
+<img id="cardpop" alt="">
 <p class="credit">Price data: <a href="https://www.goatbots.com" target="_blank" rel="noopener">GoatBots</a> ·
 <a href="https://www.cardhoarder.com" target="_blank" rel="noopener">Cardhoarder</a> via
 <a href="https://scryfall.com" target="_blank" rel="noopener">Scryfall</a> and

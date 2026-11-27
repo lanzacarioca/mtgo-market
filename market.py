@@ -16,7 +16,7 @@ import sqlite3
 import sys
 import webbrowser
 
-from src import analysis, dashboard, sources
+from src import analysis, dashboard, portfolio, sources
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(BASE, "data")
@@ -24,7 +24,8 @@ DB = os.path.join(DATA, "market.db")
 GOAT_DIR = os.path.join(DATA, "goatbots")   # yearly/ and daily/ (permanent source)
 CACHE = os.path.join(DATA, "cache")         # MTGJSON (disposable)
 WISHLIST = os.path.join(BASE, "wishlist.txt")
-OUTPUT = os.path.join(BASE, "dashboard.html")
+COLLECTION = os.path.join(DATA, "Full Trade List.dek")  # MTGO collection export (see src/portfolio.py)
+OUTPUT = os.path.join(BASE, "site", "index.html")        # static site, ready for any static host
 MTGJSON_MAX_AGE_H = 20  # AllPrices is ~150 MB; download it at most once a day
 
 LINE = re.compile(r"^(\d+)\s+(.+?)(?:\s*\[(\w+)\])?$")
@@ -55,13 +56,18 @@ def main():
     sources.schema(con)
     today = dt.date.today()
 
+    holdings = portfolio.read_dek(COLLECTION) if os.path.exists(COLLECTION) else None
+    portfolio.schema(con)
     if "--offline" not in sys.argv:
         sources.scryfall(con, wishlist, today.isoformat())
+        if holdings:
+            portfolio.fetch(con, holdings, today.isoformat())
         sources.mtgjson(con, CACHE, MTGJSON_MAX_AGE_H)
     # GoatBots zips may be dropped in the project root or in data/goatbots/
     sources.goatbots(con, [BASE, GOAT_DIR], GOAT_DIR)
     sources.check_goat_definitions(con, GOAT_DIR)
 
+    pf = portfolio.value(con, holdings, today) if holdings else None
     cards = analysis.analyze(con, wishlist, today)
     top = analysis.opportunities(cards, 6)
     last = lambda s: con.execute("SELECT MAX(day) FROM price WHERE source=?", (s,)).fetchone()[0]
@@ -73,12 +79,16 @@ def main():
     # GoatBots without a recent file = history only (the current price comes from Cardhoarder, via the APIs)
     gl = meta["goat_last"]
     meta["goat_current"] = bool(gl and gl >= (today - dt.timedelta(days=analysis.FRESH_DAYS)).isoformat())
+    os.makedirs(os.path.dirname(OUTPUT), exist_ok=True)
     with open(OUTPUT, "w", encoding="utf-8") as f:
-        f.write(dashboard.render(cards, top, meta))
+        f.write(dashboard.render(cards, top, meta, pf))
     print("\nTop opportunities:")
     for i, c in enumerate(top, 1):
         tag = "  (next in line)" if c.get("runner_up") else ""
         print(f"  {i}. {c['card']:<32} {c['best']:>8.2f} Tix  {c['vs_median']:+6.1f}% vs median  {c['signal'][3]}{tag}")
+    if pf:
+        print(f"\nPortfolio: {pf['total']:,.2f} Tix ({pf['qty']} cards priced, "
+              f"{len(pf['unpriced'])} printings unpriced)")
     print(f"\nDashboard: {OUTPUT}")
     if "--no-open" not in sys.argv:
         webbrowser.open("file://" + OUTPUT)

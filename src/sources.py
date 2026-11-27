@@ -69,6 +69,9 @@ def schema(con):
     con.executescript("""
     CREATE TABLE IF NOT EXISTS printing (catid INTEGER PRIMARY KEY, card TEXT, set_code TEXT,
                                          set_name TEXT, number TEXT, img TEXT);
+    -- printings of the user's collection (see portfolio.py); foil = 1 for a foil CatID
+    CREATE TABLE IF NOT EXISTS collection_card (catid INTEGER PRIMARY KEY, card TEXT, set_code TEXT,
+                                                set_name TEXT, number TEXT, img TEXT, foil INTEGER);
     CREATE TABLE IF NOT EXISTS price (source TEXT, day TEXT, catid INTEGER, tix REAL,
                                       PRIMARY KEY (source, day, catid));
     -- which GoatBots (day, catid) pairs were already read: avoids re-reading, tolerates repeated/updated zips
@@ -167,25 +170,38 @@ def _scan_gz(path, uuids):
     return found
 
 
+def tracked(con):
+    """{catid: set_code} of every printing with price history: wishlist + collection."""
+    return dict(con.execute("SELECT catid, set_code FROM printing UNION "
+                            "SELECT catid, set_code FROM collection_card WHERE set_code IS NOT NULL"))
+
+
 def mtgjson(con, cache_dir, max_age_h):
-    """Cardhoarder history (~90 days) for every mapped printing."""
-    printings = dict(con.execute("SELECT catid, set_code FROM printing"))
+    """Cardhoarder history (~90 days) for every tracked printing, foils included
+    (a foil has its own CatID: MTGJSON's mtgoFoilId, priced under retail.foil)."""
+    printings = tracked(con)
     if not printings:
         return
-    uuid_cat = {}
+    uuid_cat = {}  # uuid -> [(catid, "normal" | "foil")]
     for code in sorted(set(printings.values())):
-        p = download(f"{MTGJSON}/{code}.json.gz", os.path.join(cache_dir, "mtgjson_sets", f"{code}.json.gz"),
-                     max_age_h=24 * 30)
+        try:
+            p = download(f"{MTGJSON}/{code}.json.gz", os.path.join(cache_dir, "mtgjson_sets", f"{code}.json.gz"),
+                         max_age_h=24 * 30)
+        except urllib.error.HTTPError as e:
+            print(f"  ! MTGJSON has no set {code} ({e.code}), skipped")
+            continue
         for c in json.load(gzip.open(p))["data"]["cards"]:
-            mid = c.get("identifiers", {}).get("mtgoId")
-            if mid and int(mid) in printings:
-                uuid_cat[c["uuid"]] = int(mid)
+            ids = c.get("identifiers", {})
+            for key, kind in (("mtgoId", "normal"), ("mtgoFoilId", "foil")):
+                if ids.get(key) and int(ids[key]) in printings:
+                    uuid_cat.setdefault(c["uuid"], []).append((int(ids[key]), kind))
     allp = download(f"{MTGJSON}/AllPrices.json.gz", os.path.join(cache_dir, "AllPrices.json.gz"), max_age_h)
-    print(f"MTGJSON: reading history for {len(uuid_cat)} printings...")
+    print(f"MTGJSON: reading history for {sum(map(len, uuid_cat.values()))} printings...")
     rows = []
     for u, obj in _scan_gz(allp, uuid_cat).items():
-        normal = (obj.get("mtgo", {}).get("cardhoarder", {}).get("retail") or {}).get("normal") or {}
-        rows += [("cardhoarder", d, uuid_cat[u], p) for d, p in normal.items() if p]
+        retail = obj.get("mtgo", {}).get("cardhoarder", {}).get("retail") or {}
+        for catid, kind in uuid_cat[u]:
+            rows += [("cardhoarder", d, catid, p) for d, p in (retail.get(kind) or {}).items() if p]
     # INSERT OR IGNORE: today's Scryfall price takes priority over MTGJSON's
     con.executemany("INSERT OR IGNORE INTO price VALUES (?,?,?,?)", rows)
     con.commit()
@@ -235,7 +251,7 @@ def _organize(inboxes, goat_dir):
 def goatbots(con, inboxes, goat_dir):
     """Organizes the zips and imports only the (day, card) pairs not read yet."""
     _organize(inboxes, goat_dir)
-    catids = {r[0] for r in con.execute("SELECT catid FROM printing")}
+    catids = set(tracked(con))
     read = {}
     for day, c in con.execute("SELECT day, catid FROM goat_read"):
         read.setdefault(day, set()).add(c)

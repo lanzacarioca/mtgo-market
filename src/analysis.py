@@ -149,6 +149,34 @@ def _change(vals, k):
     return (vals[-1] / vals[-1 - k] - 1) * 100 if len(vals) > k and vals[-1 - k] else None
 
 
+def _trend(vals):
+    """('down' | 'up' | 'sideways', sma30, sma90, slope of SMA30 over 10 days)."""
+    price = vals[-1]
+    sma30, sma90 = _sma(vals, 30), _sma(vals, 90)
+    sma30_prev = _sma(vals, 30, end=10)
+    slope = (sma30 / sma30_prev - 1) if sma30 and sma30_prev else None
+    if sma30 and ((slope is not None and price < sma30 and slope < -SLOPE)
+                  or price < sma30 * (1 - BREAKDOWN)):
+        trend = "down"
+    elif slope is not None and price > sma30 and slope > SLOPE:
+        trend = "up"
+    else:
+        trend = "sideways"
+    return trend, sma30, sma90, slope
+
+
+def series(con, catid, since):
+    """Daily Cardhoarder-scale series of ONE printing since a date: (pts, actual_start, factor).
+    Same stitching as the wishlist (adjusted GoatBots before the first Cardhoarder day)."""
+    d = {"cardhoarder": {}, "goatbots": {}}
+    for source, day, tix in con.execute("SELECT source, day, tix FROM price WHERE catid=? AND day>=?", (catid, since)):
+        d[source][day] = tix
+    if not d["cardhoarder"] and not d["goatbots"]:
+        return [], None, None
+    raw, start, factor = _stitch(d["cardhoarder"], d["goatbots"])
+    return _daily(raw), start, factor
+
+
 def analyze(con, wishlist, today=None):
     """wishlist: {card: (qty, pinned_set_or_None)}"""
     today = today or dt.date.today()
@@ -172,16 +200,7 @@ def analyze(con, wishlist, today=None):
         median = statistics.median(ordered)
         pct = (sum(v < price for v in vals) + 0.5 * sum(v == price for v in vals)) / n  # mid-rank
         # --- trend
-        sma30, sma90 = _sma(vals, 30), _sma(vals, 90)
-        sma30_prev = _sma(vals, 30, end=10)
-        slope = (sma30 / sma30_prev - 1) if sma30 and sma30_prev else None
-        if sma30 and ((slope is not None and price < sma30 and slope < -SLOPE)
-                      or price < sma30 * (1 - BREAKDOWN)):
-            trend = "down"
-        elif slope is not None and price > sma30 and slope > SLOPE:
-            trend = "up"
-        else:
-            trend = "sideways"
+        trend, sma30, sma90, slope = _trend(vals)
         # --- momentum and risk
         rsi = _rsi(vals[-120:])
         vol = _volatility(vals)

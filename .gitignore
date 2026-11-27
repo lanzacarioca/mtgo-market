@@ -5,6 +5,7 @@ data/
 
 # Generated dashboard
 dashboard.html
+site/
 
 # Python
 __pycache__/

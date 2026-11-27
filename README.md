@@ -39,6 +39,16 @@ minimal, screener-style UI (light and dark themes follow the OS setting).
 - Cards below 0.25 Tix are moved to a collapsed "Not monitored" section and come back automatically
   if their price rises.
 
+The page has two tabs, **Wishlist** (above) and **Portfolio**:
+
+- **Portfolio:** the current value of your whole MTGO collection, read from a `.dek` export. Every card is
+  priced on its *exact* printing (the export carries the MTGO CatID), foils included. Tiles show the
+  total, the 7/30/90-day and 12-month change in Tix and %, and the biggest 30-day moves. A chart rebuilds
+  the value over the last 12 months (today's holdings at each day's price, same stitched history as the
+  wishlist). The holdings table shows price, 30-day change, 12-month range, a 90-day sparkline, total and
+  share of the portfolio. Items with no current price are listed as *Unpriced* and left out of the total.
+  Event Tickets count 1 Tix each.
+
 ### Indicators
 
 Computed on the daily series of up to 12 months.
@@ -83,7 +93,10 @@ Requires **Python 3.8+**. No third-party packages.
    ```
    python market.py
    ```
-   `dashboard.html` is generated and opened in your browser.
+   `site/index.html` is generated and opened in your browser. It is a single self-contained static page,
+   so the `site/` folder can be deployed as-is to any static host (e.g. Cloudflare Pages).
+4. *(Optional)* For the Portfolio tab, export your collection from MTGO as a `.dek` file and save it as
+   `data/Full Trade List.dek`. Export again whenever your collection changes.
 
 | Command | What it does |
 |---|---|
@@ -126,9 +139,12 @@ wishlist.txt     your cards
 src/
   sources.py     fetches and imports prices (Scryfall, MTGJSON, GoatBots)
   analysis.py    indicators, signal and opportunity ranking
+  portfolio.py   collection (.dek) parsing, pricing and value snapshots
   dashboard.py   renders the HTML dashboard
+site/index.html  generated page (not committed)
 data/            created on first run, not committed
   market.db        SQLite database with the whole imported history
+  Full Trade List.dek  your MTGO collection export (optional)
   goatbots/yearly/ GoatBots yearly zips (fixed history, keep them)
   goatbots/daily/  daily zips, renamed with their date
   cache/           MTGJSON files (safe to delete, re-downloaded)
@@ -142,7 +158,9 @@ Magic: The Gathering © Wizards of the Coast.
 
 ## Limitations
 
-- **No buy prices** (what bots pay for your cards): no public, usable source publishes them.
+- **No buy prices** (what bots pay for your cards): no public, usable source publishes them. The portfolio
+  value is therefore a replacement value (what it would cost to buy the collection), not a cash-out value.
+- **Foil prices** come from MTGJSON or GoatBots (Scryfall's Tix price is non-foil only).
 - MTGJSON keeps only ~90 days. Longer history comes from GoatBots' yearly files or from the app's own
   daily accumulation.
 - The GoatBots → Cardhoarder adjustment is an estimate. On penny cards the relative gap between stores
