@@ -48,6 +48,8 @@ The page has two tabs, **Wishlist** (above) and **Portfolio**:
   wishlist). The holdings table shows price, 30-day change, 12-month range, a 90-day sparkline, total and
   share of the portfolio. Items with no current price are listed as *Unpriced* and left out of the total.
   Event Tickets count 1 Tix each.
+- **Profit / loss:** a cost basis ledger (`data/purchases.csv`) gives each holding its average cost and
+  profit in Tix and %, plus a tile with the total cost, unrealized and realized profit (see below).
 
 ### Indicators
 
@@ -81,16 +83,19 @@ All prices are the stores' **sell** prices (what you pay), in Tix.
 
 Requires **Python 3.8+**. No third-party packages.
 
-1. Put your wanted cards in `wishlist.dek`, a regular MTGO deck file: build the list as a deck in MTGO
+1. Put your wanted cards in `data/wishlist.dek`, a regular MTGO deck file (the first run creates it from
+   `wishlist.example.dek`): build the list as a deck in MTGO
    and export it (Deck -> Export -> `.dek`), or edit the file by hand. It can be imported back into MTGO
    at any time. Each line looks like:
    ```
    <Cards CatID="53155" Quantity="1" Sideboard="false" Name="Black Lotus" Annotation="0" />
    ```
    Main deck and sideboard quantities are summed. Cards are tracked by **name**: the app analyzes the cheapest
-   printing today and, on every run, rewrites each `CatID` in `wishlist.dek` to that printing, so
+   printing today and, on every run, rewrites each `CatID` in the file to that printing, so
    importing the file into MTGO always brings up the cheapest versions. A new card can be added with
    `CatID="0"`; the first run fills it in.
+   To never get printings from some sets, list them in `data/blocked_sets.txt`, one per line: a set code
+   (`SPM`) or a piece of the set name (`Marvel`). The next cheapest printing is used instead.
 2. *(Optional, recommended)* Download the GoatBots files (see below).
 3. Run:
    ```
@@ -100,12 +105,31 @@ Requires **Python 3.8+**. No third-party packages.
    so the `site/` folder can be deployed as-is to any static host (e.g. Cloudflare Pages).
 4. *(Optional)* For the Portfolio tab, export your collection from MTGO as a `.dek` file and save it as
    `data/Full Trade List.dek`. Export again whenever your collection changes.
+5. *(Optional)* After buying cards, export the collection again and run the app: the new copies are added
+   to the ledger at that day's price. Then record what you really paid (see *Profit / loss*).
 
 | Command | What it does |
 |---|---|
 | `python market.py` | update prices and open the dashboard |
 | `python market.py --offline` | rebuild the dashboard from local data only |
 | `python market.py --no-open` | do not open the browser |
+| `python market.py --paid "Card" QTY PRICE` | record what you paid for the newest estimated copies of a card |
+
+## Profit / loss
+
+`data/purchases.csv` holds one line per lot: `date,catid,card,qty,price_tix,status,note`. It is kept in
+sync with the collection export on every run:
+
+- **First run:** every card you own becomes an `opening` lot at that day's price (profit starts at zero).
+- **New copies** in the export become an `estimated` lot at that day's price. Confirm the real price with
+  `python market.py --paid "Flusterstorm" 3 0.86` (it updates the newest estimated copies, any printing),
+  or edit the file. Until then the dashboard marks the cost as *est.*
+- **Copies that leave** the export (sold or traded) become a `sold` line at that day's price; the oldest
+  lots are consumed first (FIFO) and the difference is the **realized** profit. Bots pay less than the
+  sell price, so edit the price if you know what you got.
+
+The file can be edited by hand; a blank price means unknown and leaves that lot out of the figures.
+Event Tickets are money, not positions, and are not tracked.
 
 ## Data sources
 
@@ -138,16 +162,20 @@ the Cardhoarder price.
 
 ```
 market.py        entry point (the only file you run)
-wishlist.dek     your cards (MTGO deck file)
+wishlist.example.dek  example wishlist (copied to data/ on the first run)
 src/
   sources.py     fetches and imports prices (Scryfall, MTGJSON, GoatBots)
   analysis.py    indicators, signal and opportunity ranking
   portfolio.py   collection (.dek) parsing, pricing and value snapshots
+  costbasis.py   purchase ledger: cost basis, realized and unrealized profit
   dashboard.py   renders the HTML dashboard
 site/index.html  generated page (not committed)
 data/            created on first run, not committed
   market.db        SQLite database with the whole imported history
+  wishlist.dek     your cards (MTGO deck file)
   Full Trade List.dek  your MTGO collection export (optional)
+  purchases.csv    cost basis ledger (created on the first run with a collection)
+  blocked_sets.txt sets never picked for the wishlist (optional)
   goatbots/yearly/ GoatBots yearly zips (fixed history, keep them)
   goatbots/daily/  daily zips, renamed with their date
   cache/           MTGJSON files (safe to delete, re-downloaded)

@@ -4,6 +4,8 @@ Usage:
     python market.py              update every source and open the dashboard
     python market.py --offline    only rebuild the dashboard from the local database
     python market.py --no-open    do not open the browser
+    python market.py --paid "Card Name" QTY PRICE
+                                  record what you really paid for the newest estimated buys of a card
 
 GoatBots data: download it with your browser from https://www.goatbots.com/download-prices
 (the daily price-history.zip and/or the yearly price-history-YYYY.zip files) and drop the files
@@ -11,20 +13,24 @@ in this folder or in data/goatbots/. The app sorts them into data/goatbots/yearl
 """
 import datetime as dt
 import os
+import shutil
 import sqlite3
 import sys
 import webbrowser
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import quoteattr
 
-from src import analysis, dashboard, portfolio, sources
+from src import analysis, costbasis, dashboard, portfolio, sources
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(BASE, "data")
 DB = os.path.join(DATA, "market.db")
 GOAT_DIR = os.path.join(DATA, "goatbots")   # yearly/ and daily/ (permanent source)
 CACHE = os.path.join(DATA, "cache")         # MTGJSON (disposable)
-WISHLIST = os.path.join(BASE, "wishlist.dek")  # MTGO deck file: import it into MTGO as-is
+WISHLIST = os.path.join(DATA, "wishlist.dek")  # MTGO deck file: import it into MTGO as-is
+WISHLIST_EXAMPLE = os.path.join(BASE, "wishlist.example.dek")  # copied to data/ on the first run
+BLOCKED_SETS = os.path.join(DATA, "blocked_sets.txt")  # sets whose printings are never picked
+PURCHASES = os.path.join(DATA, "purchases.csv")          # cost basis ledger (see src/costbasis.py)
 COLLECTION = os.path.join(DATA, "Full Trade List.dek")  # MTGO collection export (see src/portfolio.py)
 OUTPUT = os.path.join(BASE, "site", "index.html")        # static site, ready for any static host
 MTGJSON_MAX_AGE_H = 20  # AllPrices is ~150 MB; download it at most once a day
@@ -67,10 +73,46 @@ def update_wishlist_printings(path, cards):
     return changed
 
 
+def read_blocked_sets(path):
+    """One rule per line: a set code (SPM) or a piece of the set name (Marvel). # = comment."""
+    if not os.path.exists(path):
+        return ()
+    with open(path, encoding="utf-8-sig") as f:
+        return tuple(l.split("#")[0].strip().lower() for l in f if l.split("#")[0].strip())
+
+
+def paid(args):
+    """--paid "Card Name" QTY PRICE"""
+    try:
+        card, qty, price = args[0], int(args[1]), float(args[2].replace(",", "."))
+    except (IndexError, ValueError):
+        sys.exit('usage: python market.py --paid "Card Name" QTY PRICE')
+    # copies not in the collection yet are recorded as pending, on the wishlist's printing of the card
+    catid = None
+    if os.path.exists(WISHLIST):
+        for el in ET.parse(WISHLIST).getroot().iter("Cards"):
+            if (el.get("Name") or "").strip().lower() == card.lower() and el.get("CatID", "0") != "0":
+                catid, card = int(el.get("CatID")), el.get("Name").strip()
+    done, pending = costbasis.mark_paid(PURCHASES, card, qty, price, catid, dt.date.today().isoformat())
+    if done:
+        print(f"{done} {card} confirmed at {price:g} Tix each")
+    if pending:
+        print(f"{pending} {card} recorded at {price:g} Tix each, pending: export your collection from MTGO "
+              f"and they move to the collection on the next run")
+    if done + pending < qty:
+        print(f"! {qty - done - pending} copies of {card} not recorded: no estimated buy and the card is "
+              f"not in the wishlist. Export your collection, run python market.py, then try again.")
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
-    wishlist = read_wishlist(WISHLIST)
+    if "--paid" in sys.argv:
+        return paid(sys.argv[sys.argv.index("--paid") + 1:])
     os.makedirs(DATA, exist_ok=True)
+    if not os.path.exists(WISHLIST):
+        shutil.copy(WISHLIST_EXAMPLE, WISHLIST)
+        print(f"Created {WISHLIST} from the example: replace it with your own list.")
+    wishlist = read_wishlist(WISHLIST)
     con = sqlite3.connect(DB)
     sources.schema(con)
     today = dt.date.today()
@@ -87,7 +129,12 @@ def main():
     sources.check_goat_definitions(con, GOAT_DIR)
 
     pf = portfolio.value(con, holdings, today) if holdings else None
-    cards = analysis.analyze(con, wishlist, today)
+    if pf:
+        prices = {r["catid"]: r["price"] for r in pf["rows"]}
+        for ch in costbasis.reconcile(PURCHASES, holdings, prices, today.isoformat()):
+            print(f"  purchases.csv: {ch}")
+        costbasis.attach(pf, PURCHASES)
+    cards = analysis.analyze(con, wishlist, today, read_blocked_sets(BLOCKED_SETS))
     n = update_wishlist_printings(WISHLIST, cards)
     if n:
         print(f"  wishlist.dek: {n} card(s) moved to the cheapest printing")

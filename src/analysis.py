@@ -176,14 +176,21 @@ def series(con, catid, since):
     return _daily(raw), start, factor
 
 
-def analyze(con, wishlist, today=None):
-    """wishlist: {card: qty}"""
+def blocked(set_code, set_name, rules):
+    """True if a printing's set matches a rule: an exact set code or a piece of the set name."""
+    code, name = (set_code or "").lower(), (set_name or "").lower()
+    return any(r == code or r in name for r in rules)
+
+
+def analyze(con, wishlist, today=None, blocked_sets=()):
+    """wishlist: {card: qty}; blocked_sets: set codes / name fragments (lowercase) never picked."""
     today = today or dt.date.today()
     since = (today - dt.timedelta(days=WINDOW_DAYS)).isoformat()
     fresh_since = (today - dt.timedelta(days=FRESH_DAYS)).isoformat()
     out = []
     for card, qty in wishlist.items():
-        printings = _printings(con, card, since)
+        printings = {c: d for c, d in _printings(con, card, since).items()
+                     if not blocked(d["info"]["set_code"], d["info"]["set_name"], blocked_sets)}
         catid = _pick_printing(printings, fresh_since) if printings else None
         if catid is None:
             out.append(dict(card=card, qty=qty, no_data=True))

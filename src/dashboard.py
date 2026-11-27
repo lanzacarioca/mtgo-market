@@ -273,13 +273,36 @@ def _tix_pct(change, total):
     return f'<span class="{cls}">{"+" if diff > 0 else "−" if diff < 0 else ""}{f2(abs(diff))}</span> <small>Tix</small> {pct_html(change)}'
 
 
+def _signed(v):
+    cls = "up" if v > 0.005 else "down" if v < -0.005 else "muted"
+    return f'<span class="{cls}">{"+" if v > 0.005 else "−" if v < -0.005 else ""}{f2(abs(v))}</span>'
+
+
+def _pnl_tile(c):
+    if not c:
+        return ""
+    est = (f' · <span title="Buys detected from the collection, priced at that day&#39;s price until you confirm '
+           f'them with python market.py --paid">{c["estimated"]} estimated</span>') if c["estimated"] else ""
+    return f"""<div class="tile" title="Today&#39;s price minus what the cards still held cost (data/purchases.csv)">
+<div class="tl">Profit / loss</div><div class="tv sm">{_signed(c['unrealized'])} <small>Tix</small> {pct_html(c['pct'])}</div>
+<div class="tsub">cost {f2(c['invested'])} · realized {_signed(c['realized'])}{est}</div></div>"""
+
+
+def _pnl_cells(r):
+    if r.get("cost") is None:
+        return '<td class="n muted" data-v="">–</td><td class="n muted" data-v="">–</td>'
+    mark = ' <small title="Includes an estimated price">est.</small>' if r.get("est") else ""
+    return (f'<td class="n" data-v="{r["cost"]}">{f2(r["cost"])}{mark}</td>'
+            f'<td class="n" data-v="{r["pnl"]}">{_signed(r["pnl"])} {pct_html(r["pnl_pct"])}</td>')
+
+
 def portfolio_html(pf):
     if not pf:
         return """<p class="muted">No collection file. Export your collection from MTGO as a <code>.dek</code> file
 (e.g. <code>Full Trade List.dek</code>) and drop it in <code>data/</code>.</p>"""
     ch, total = pf["change"], pf["total"]
     mover = lambda r: (f'{esc(r["card"])} {pct_html(r["change"][30])}' if r else "–")
-    tiles_ = f"""<div class="tiles t4">
+    tiles_ = f"""<div class="tiles t5">
 <div class="tile" title="Cardhoarder sell price: what it would cost to buy this collection. Bots pay less.">
 <div class="tl">Portfolio value</div><div class="tv">{f2(total)} <small>Tix</small></div>
 <div class="tsub">{pf['qty']:,} cards · {pf['unique']} printings</div></div>
@@ -289,6 +312,7 @@ def portfolio_html(pf):
 <div class="tsub">90 days: {_tix_pct(ch.get(90), total)}</div></div>
 <div class="tile" title="Largest 30-day change in Tix (price change x quantity)"><div class="tl">Biggest moves (30d)</div>
 <div class="mv">{mover(pf['gainer'])}</div><div class="mv">{mover(pf['loser'])}</div></div>
+{_pnl_tile(pf.get('cost'))}
 </div>"""
     vals = sorted(v for _, v in pf["pts"])
     cov = "" if pf["coverage"] >= 99.5 else (f"Only {f2(pf['coverage'])}% of today's value has 30+ days of history; "
@@ -310,9 +334,10 @@ def portfolio_html(pf):
 <td>{spark(r['pts']) if len(r['pts']) > 1 else ''}</td>
 <td class="n" data-v="{r['total']}">{f2(r['total'])}</td>
 <td class="n" data-v="{r['share']}">{f2(r['share'])}%<div class="bar" style="width:{min(100, r['share'] / (pf['rows'][0]['share'] or 1) * 100):.1f}%"></div></td>
+{_pnl_cells(r)}
 </tr>""")
     head = [("Card", ""), ("Qty", "n"), ("Price", "n"), ("30d", "n"), ("12m range", ""), ("90d", "nosort"),
-            ("Total", "n"), ("Share", "n")]
+            ("Total", "n"), ("Share", "n"), ("Avg cost", "n"), ("P/L", "n")]
     th = "".join(f'<th class="{cls}">{h}</th>' for h, cls in head)
     table_ = f"""<h2 class="sec">Holdings</h2><section class="panel"><div class="ph"><h2>{pf['unique']} printings</h2>
 <input class="q" type="search" data-for="pf" placeholder="Search" aria-label="Search card"></div>
@@ -327,7 +352,11 @@ def portfolio_html(pf):
 <tbody>{items}</tbody></table></div></details>"""
     note = """<p class="notes">Value = today's Cardhoarder <b>sell</b> price of each exact printing (foils included), i.e. what
 it would cost to buy the collection again. Selling to bots pays less (there is no free source for buy prices).
-Event Tickets count 1 Tix each. Hover a row for the 12-month low, median and high.</p>"""
+Event Tickets count 1 Tix each. Hover a row for the 12-month low, median and high.
+<b>Profit / loss</b> comes from <code>data/purchases.csv</code>: cards held when it started count at that day&#39;s
+price; new copies found in the collection are priced at their day&#39;s price ("est.") until you confirm what you paid
+with <code>python market.py --paid "Card" QTY PRICE</code>; copies that leave the collection are recorded as sold
+(oldest copies first). Since bots pay less than the sell price, the profit on paper is a little optimistic.</p>"""
     return tiles_ + graph + table_ + unp + note
 
 # ---------- style ----------
@@ -360,7 +389,7 @@ main{max-width:1180px;margin:0 auto;padding:28px 28px 64px}
 .tabs a:hover{color:var(--fg)} .tabs a[aria-current=page]{color:var(--fg);background:var(--surface);box-shadow:inset 0 0 0 1px var(--line)}
 .pfchart{padding:12px 16px 6px} .pfchart .fine{font-size:12.5px;color:var(--muted);margin:6px 0 4px}
 .bar{height:3px;border-radius:2px;background:var(--accent);min-width:1px;margin:4px 0 0 auto;max-width:70px}
-.tiles.t4{grid-template-columns:repeat(4,1fr)} .tv.sm{font-size:20px;margin-top:8px} .tv.sm small{font-size:13px}
+.tiles.t4{grid-template-columns:repeat(4,1fr)} .tiles.t5{grid-template-columns:repeat(5,1fr)} .tv.sm{font-size:20px;margin-top:8px} .tv.sm small{font-size:13px}
 .tsub{font-size:13px;color:var(--muted);margin-top:4px} .tsub small{font-size:12px}
 .mv{font-size:13.5px;margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500}
 .badge2{font-size:11px;font-weight:600;color:var(--amber);border:1px solid var(--amber);border-radius:4px;padding:0 4px;margin-left:4px}
@@ -435,6 +464,9 @@ td.nm{font-weight:500}
 /* ---- card image popup (real card size) */
 #cardpop{position:fixed;z-index:20;width:63mm;height:88mm;border-radius:3.5mm;pointer-events:none;display:none;
  box-shadow:0 12px 32px rgba(0,0,0,.35)}
+#rowtip{position:fixed;z-index:21;display:none;pointer-events:none;max-width:340px;white-space:pre-line;
+ background:var(--surface);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;
+ font-size:12px;line-height:1.5;box-shadow:0 4px 16px rgba(0,0,0,.14);font-variant-numeric:tabular-nums}
 
 /* ---- notes */
 .notes{margin-top:24px;font-size:13px;color:var(--fg2)}
@@ -444,21 +476,31 @@ td.nm{font-weight:500}
 .notes code{font-size:12px;background:var(--neutral-bg);padding:1px 5px;border-radius:4px}
 .credit{font-size:12px;color:var(--muted);margin-top:28px;text-align:center} .credit a{color:inherit}
 
-@media (max-width:1100px){.opps,.tiles.t4{grid-template-columns:repeat(2,1fr)}.notes-body{grid-template-columns:1fr}}
+@media (max-width:1100px){.opps,.tiles.t4,.tiles.t5{grid-template-columns:repeat(2,1fr)}.notes-body{grid-template-columns:1fr}}
 @media (max-width:680px){.tiles,.opps{grid-template-columns:1fr}}
 """
 
 JS = """
 // card image popup at real card size (63 x 88 mm) when hovering a table row or an opportunity image
+// the row/card details (its title) move to a custom tooltip on the OTHER side of the cursor:
+// a native title tooltip would be drawn on top of the card image
 const pop=document.getElementById("cardpop");
+const tip=document.createElement("div");tip.id="rowtip";document.body.appendChild(tip);
 const hoverCard=(el,url)=>{ if(!url)return;
- el.addEventListener("mouseenter",()=>{pop.src=url.replace("/normal/","/large/");pop.style.display="block"});
- el.addEventListener("mouseleave",()=>{pop.style.display="none"});
+ const text=el.getAttribute("title")||"";el.removeAttribute("title");
+ el.addEventListener("mouseenter",()=>{pop.src=url.replace("/normal/","/large/");pop.style.display="block";
+  tip.textContent=text;tip.style.display=text?"block":"none"});
+ el.addEventListener("mouseleave",()=>{pop.style.display="none";tip.style.display="none"});
  el.addEventListener("mousemove",e=>{const w=pop.offsetWidth,h=pop.offsetHeight,x=e.clientX+28,y=e.clientY-h/2;
-  pop.style.left=(x+w>innerWidth?e.clientX-w-28:x)+"px";pop.style.top=Math.max(8,Math.min(y,innerHeight-h-8))+"px"});
+  const right=x+w<=innerWidth;  // card to the right of the cursor -> tooltip to the left, and vice versa
+  pop.style.left=(right?x:e.clientX-w-28)+"px";pop.style.top=Math.max(8,Math.min(y,innerHeight-h-8))+"px";
+  if(!text)return;
+  const tw=tip.offsetWidth,th=tip.offsetHeight,ty=Math.max(8,Math.min(e.clientY-th/2,innerHeight-th-8));
+  tip.style.left=Math.max(8,right?e.clientX-tw-20:e.clientX+20)+"px";tip.style.top=ty+"px"});
 };
 document.querySelectorAll("td.nm[data-img]").forEach(td=>hoverCard(td.parentElement,td.dataset.img));
-document.querySelectorAll(".imgframe[data-img]").forEach(el=>hoverCard(el,el.dataset.img));
+// whole opportunity card, like the table rows (its title would otherwise cover the image)
+document.querySelectorAll(".imgframe[data-img]").forEach(el=>hoverCard(el.closest("article")||el,el.dataset.img));
 // chart crosshair + tooltip
 const MONTHS=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
 document.querySelectorAll("svg.chart").forEach(svg=>{
