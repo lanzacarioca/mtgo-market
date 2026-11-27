@@ -81,13 +81,16 @@ All prices are the stores' **sell** prices (what you pay), in Tix.
 
 Requires **Python 3.8+**. No third-party packages.
 
-1. Edit `wishlist.txt`, one card per line:
+1. Put your wanted cards in `wishlist.dek`, a regular MTGO deck file: build the list as a deck in MTGO
+   and export it (Deck -> Export -> `.dek`), or edit the file by hand. It can be imported back into MTGO
+   at any time. Each line looks like:
    ```
-   1 Black Lotus
-   4 Force of Will
-   1 Ancestral Recall [VMA]
+   <Cards CatID="53155" Quantity="1" Sideboard="false" Name="Black Lotus" Annotation="0" />
    ```
-   `[SET]` pins a printing. Without it, the app uses the cheapest printing today.
+   Main deck and sideboard quantities are summed. Cards are tracked by **name**: the app analyzes the cheapest
+   printing today and, on every run, rewrites each `CatID` in `wishlist.dek` to that printing, so
+   importing the file into MTGO always brings up the cheapest versions. A new card can be added with
+   `CatID="0"`; the first run fills it in.
 2. *(Optional, recommended)* Download the GoatBots files (see below).
 3. Run:
    ```
@@ -135,7 +138,7 @@ the Cardhoarder price.
 
 ```
 market.py        entry point (the only file you run)
-wishlist.txt     your cards
+wishlist.dek     your cards (MTGO deck file)
 src/
   sources.py     fetches and imports prices (Scryfall, MTGJSON, GoatBots)
   analysis.py    indicators, signal and opportunity ranking

@@ -11,10 +11,11 @@ in this folder or in data/goatbots/. The app sorts them into data/goatbots/yearl
 """
 import datetime as dt
 import os
-import re
 import sqlite3
 import sys
 import webbrowser
+import xml.etree.ElementTree as ET
+from xml.sax.saxutils import quoteattr
 
 from src import analysis, dashboard, portfolio, sources
 
@@ -23,29 +24,47 @@ DATA = os.path.join(BASE, "data")
 DB = os.path.join(DATA, "market.db")
 GOAT_DIR = os.path.join(DATA, "goatbots")   # yearly/ and daily/ (permanent source)
 CACHE = os.path.join(DATA, "cache")         # MTGJSON (disposable)
-WISHLIST = os.path.join(BASE, "wishlist.txt")
+WISHLIST = os.path.join(BASE, "wishlist.dek")  # MTGO deck file: import it into MTGO as-is
 COLLECTION = os.path.join(DATA, "Full Trade List.dek")  # MTGO collection export (see src/portfolio.py)
 OUTPUT = os.path.join(BASE, "site", "index.html")        # static site, ready for any static host
 MTGJSON_MAX_AGE_H = 20  # AllPrices is ~150 MB; download it at most once a day
 
-LINE = re.compile(r"^(\d+)\s+(.+?)(?:\s*\[(\w+)\])?$")
-
-
 def read_wishlist(path):
-    """{card: (qty, pinned_set)}. Line: '2 Force of Negation' or '1 Ancestral Recall [VMA]'."""
+    """{card: qty} from an MTGO .dek file (main deck and sideboard summed).
+    The CatID only keeps the file importable into MTGO; prices are tracked by card name
+    (cheapest printing, see src/analysis.py)."""
     cards = {}
-    for n, line in enumerate(open(path, encoding="utf-8"), 1):
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        m = LINE.match(line)
-        if not m:
-            print(f"  ! wishlist line {n} ignored (format: '1 Card Name' or '1 Card Name [SET]'): {line}")
-            continue
-        qty, name, pinned = int(m.group(1)), m.group(2).strip(), (m.group(3) or "").upper() or None
-        prev_qty, prev_pin = cards.get(name, (0, None))
-        cards[name] = (prev_qty + qty, pinned or prev_pin)
+    for el in ET.parse(path).getroot().iter("Cards"):
+        name, qty = (el.get("Name") or "").strip(), int(el.get("Quantity", 0))
+        if name and qty > 0:
+            cards[name] = cards.get(name, 0) + qty
     return cards
+
+
+def update_wishlist_printings(path, cards):
+    """Rewrites each card's CatID in the .dek to the printing the analysis picked (the cheapest
+    today), so the file always imports into MTGO with the cheapest printings. Returns the count."""
+    picked = {c["card"]: c["printing"]["catid"] for c in cards if not c["no_data"]}
+    tree = ET.parse(path)
+    changed = 0
+    for el in tree.getroot().iter("Cards"):
+        cat = picked.get((el.get("Name") or "").strip())
+        if cat and el.get("CatID") != str(cat):
+            el.set("CatID", str(cat))
+            changed += 1
+    if changed:
+        lines = ['<?xml version="1.0" encoding="utf-8"?>',
+                 '<Deck xmlns:xsd="http://www.w3.org/2001/XMLSchema" '
+                 'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">',
+                 "  <NetDeckID>0</NetDeckID>", "  <PreconstructedDeckID>0</PreconstructedDeckID>"]
+        for el in tree.getroot().iter("Cards"):
+            lines.append(f'  <Cards CatID="{el.get("CatID")}" Quantity="{el.get("Quantity")}" '
+                         f'Sideboard="{el.get("Sideboard", "false")}" Name={quoteattr(el.get("Name"))} '
+                         f'Annotation="{el.get("Annotation", "0")}" />')
+        lines.append("</Deck>")
+        with open(path, "w", encoding="utf-8-sig", newline="\r\n") as f:  # same encoding as MTGO exports
+            f.write("\n".join(lines) + "\n")
+    return changed
 
 
 def main():
@@ -69,6 +88,9 @@ def main():
 
     pf = portfolio.value(con, holdings, today) if holdings else None
     cards = analysis.analyze(con, wishlist, today)
+    n = update_wishlist_printings(WISHLIST, cards)
+    if n:
+        print(f"  wishlist.dek: {n} card(s) moved to the cheapest printing")
     top = analysis.opportunities(cards, 6)
     last = lambda s: con.execute("SELECT MAX(day) FROM price WHERE source=?", (s,)).fetchone()[0]
     meta = dict(

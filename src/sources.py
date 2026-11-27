@@ -99,8 +99,9 @@ def scryfall(con, names, day):
                 if not c.get("mtgo_id"):
                     continue
                 # an exact search also matches FACES of other cards: "Emeritus of Ideation // Ancestral Recall"
-                # is a different card, not Ancestral Recall. Only accept a full-name match.
-                if c["name"].lower() != name.lower():
+                # is a different card, not Ancestral Recall. Only accept a full-name match, or the FRONT
+                # face of a double-faced card (MTGO .dek files name DFCs by their front face only).
+                if name.lower() not in (c["name"].lower(), c["name"].split(" // ")[0].lower()):
                     continue
                 # only the image LINK (Scryfall CDN); the browser downloads and caches it
                 uris = c.get("image_uris") or (c.get("card_faces") or [{}])[0].get("image_uris") or {}

@@ -2,7 +2,7 @@
 
 Reference printing: each card is analyzed on ONE printing (CatID), the same one across stores
 and across the whole history. By default it is the cheapest one today among printings with a
-reasonable history; the wishlist can pin a set: "1 Ancestral Recall [VMA]".
+reasonable history.
 
 Price history (Cardhoarder scale, the source kept up to date by the APIs):
   - days with a Cardhoarder price: actual price;
@@ -52,14 +52,13 @@ SIGNALS = {
 SIGNAL_ORDER = ["great", "good", "fair", "dropping", "expensive"]
 
 
-def _printings(con, card, set_code, since):
+def _printings(con, card, since):
     """{catid: {"info": {...}, "cardhoarder": {day: tix}, "goatbots": {day: tix}}}"""
     q = """SELECT p.catid, p.set_code, p.set_name, p.number, p.img, pr.source, pr.day, pr.tix
            FROM printing p LEFT JOIN price pr ON pr.catid = p.catid AND pr.day >= ?
-           WHERE p.card = ?""" + (" AND p.set_code = ?" if set_code else "")
-    args = (since, card, set_code) if set_code else (since, card)
+           WHERE p.card = ?"""
     out = {}
-    for catid, code, set_name, number, img, source, day, tix in con.execute(q, args):
+    for catid, code, set_name, number, img, source, day, tix in con.execute(q, (since, card)):
         d = out.setdefault(catid, {"info": dict(catid=catid, set_code=code, set_name=set_name or code,
                                                 number=number or "", img=img),
                                    "cardhoarder": {}, "goatbots": {}})
@@ -178,16 +177,16 @@ def series(con, catid, since):
 
 
 def analyze(con, wishlist, today=None):
-    """wishlist: {card: (qty, pinned_set_or_None)}"""
+    """wishlist: {card: qty}"""
     today = today or dt.date.today()
     since = (today - dt.timedelta(days=WINDOW_DAYS)).isoformat()
     fresh_since = (today - dt.timedelta(days=FRESH_DAYS)).isoformat()
     out = []
-    for card, (qty, pinned) in wishlist.items():
-        printings = _printings(con, card, pinned, since)
+    for card, qty in wishlist.items():
+        printings = _printings(con, card, since)
         catid = _pick_printing(printings, fresh_since) if printings else None
         if catid is None:
-            out.append(dict(card=card, qty=qty, no_data=True, pinned=pinned))
+            out.append(dict(card=card, qty=qty, no_data=True))
             continue
         d = printings[catid]
         raw, actual_start, factor = _stitch(d["cardhoarder"], d["goatbots"])
@@ -250,7 +249,7 @@ def analyze(con, wishlist, today=None):
             alerts.append("Cheap for the year but still falling: wait for the 30-day average to stop dropping")
 
         out.append(dict(
-            card=card, qty=qty, no_data=False, pinned=pinned, printing=d["info"],
+            card=card, qty=qty, no_data=False, printing=d["info"],
             pts=pts, actual_start=actual_start, factor=factor,
             price=price, median=median, low=ordered[0], high=ordered[-1], pct=pct,
             vs_median=(price - median) / median * 100, drawdown=(price / ordered[-1] - 1) * 100,

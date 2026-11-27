@@ -51,8 +51,7 @@ def printing_html(c, long=True):
     parts = [p["set_code"]] + ([p["set_name"]] if long and p["set_name"] != p["set_code"] else [])
     if p["number"]:
         parts.append(f"#{p['number']}")
-    txt = " · ".join(esc(x) for x in parts)
-    return txt + (' <span class="pin" title="Set pinned in the wishlist">pinned</span>' if c.get("pinned") else "")
+    return " · ".join(esc(x) for x in parts)
 
 
 TAGS = [  # alert prefix -> short tag
@@ -211,8 +210,7 @@ def table(cards):
     for c in sorted(cards, key=lambda c: (c["no_data"], c.get("vs_median", 0))):
         if c["no_data"]:
             rows.append(f'<tr><td class="nm">{esc(c["card"])}</td>'
-                        f'<td colspan="{ncols - 1}" class="muted">no price data'
-                        f'{" for set " + esc(c["pinned"]) if c.get("pinned") else ""}</td></tr>')
+                        f'<td colspan="{ncols - 1}" class="muted">no price data</td></tr>')
             continue
         sig = c["signal"]
         warn = f' <span class="warn" title="{esc(chr(10).join(c["alerts"]))}">⚠</span>' if c.get("alerts") else ""
@@ -400,7 +398,6 @@ h2{font-size:15px;font-weight:600;margin:0}
 .seal.neutral{background:var(--neutral-bg);color:var(--fg2)} .seal.bad{background:var(--down-bg);color:var(--down)}
 .seal.falling{background:var(--amber-bg);color:var(--amber)} .seal.none{background:var(--neutral-bg);color:var(--muted);font-weight:500}
 @media (prefers-color-scheme:dark){.seal.strong{color:#06210f}}
-.pin{font-size:11px;font-weight:600;color:var(--accent);border:1px solid var(--accent);border-radius:4px;padding:0 4px;margin-left:4px}
 
 /* ---- charts */
 .chart{width:100%;height:auto;display:block;overflow:visible}
@@ -505,7 +502,7 @@ NOTES = """<details class="notes"><summary>How to read</summary><div class="note
 moving average · RSI(14) = relative strength (≤ 30 oversold, ≥ 70 overbought) · Volat. = annualized volatility of 90 days of
 daily returns · From high = drop since the year's high. Hover the ⚠ tags for details.</p>
 <p><b>Printing.</b> Each card is analyzed on one printing (shown under its name), the same one across stores and the whole
-history; by default, the cheapest today. To pin another one, write <code>1 Ancestral Recall [VMA]</code> in the wishlist.</p>
+history: the cheapest today among printings with a reasonable history.</p>
 <p><b>History.</b> Actual Cardhoarder price on the days it exists; before that, GoatBots adjusted by the typical gap between
 the stores (dashed segment). Sources: GoatBots (files from their site), Cardhoarder via MTGJSON, and Scryfall.
 What the bots pay for your cards (buy price) is not included.</p>
