@@ -1,0 +1,12 @@
+# Local data: database, caches and downloaded files (each user builds/downloads their own)
+data/
+*.zip
+*.part
+
+# Generated dashboard
+dashboard.html
+
+# Python
+__pycache__/
+*.pyc
+.venv/
