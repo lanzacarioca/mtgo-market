@@ -1,14 +1,28 @@
 -- "Which printing should I buy?" - one row per card: its cheapest printing with a current price.
 -- front_name: double-faced cards appear in MTGO decklists by their front face only.
+--
+-- Untradeable printings: some MTGO CatIDs (e.g. Mystery Booster 2 Wasteland at 0.02 Tix while every
+-- other Wasteland costs ~15) have a store price but cannot really be bought. A printing priced below
+-- 10% of the median of the card's other current printings is treated as one of those and skipped.
+-- Printings only MTGJSON knows (no Scryfall data: set_name is filled by the Scryfall load) are skipped
+-- too: their CatIDs come from an MTGJSON mapping Scryfall does not confirm.
 CREATE OR REPLACE VIEW mtgo_gold.card_cheapest AS
-WITH ranked AS (
-  SELECT
-    c.name, c.catid, c.set_code, c.set_name, c.image_url, s.tix, s.last_date, s.change_7d_pct,
-    s.change_30d_pct, s.vs_median_pct, s.range_pct, s.sma30, s.low_12m, s.median_12m, s.high_12m, s.days,
-    row_number() OVER (PARTITION BY c.name ORDER BY s.tix, s.days DESC) AS rn
+WITH cur AS (
+  SELECT c.name, c.catid, c.set_code, c.set_name, c.image_url, s.tix, s.last_date, s.change_7d_pct,
+         s.change_30d_pct, s.vs_median_pct, s.range_pct, s.sma30, s.low_12m, s.median_12m, s.high_12m, s.days
   FROM mtgo_sot.cards c
   JOIN mtgo_gold.printing_stats s ON s.catid = c.catid
   WHERE s.last_date >= current_date - INTERVAL '3' DAY      -- current prices only
+    AND c.set_name IS NOT NULL                              -- confirmed by Scryfall
+),
+card_median AS (
+  SELECT name, approx_percentile(tix, 0.5) AS median_tix, count(*) AS printings
+  FROM cur GROUP BY name
+),
+ranked AS (
+  SELECT cur.*, row_number() OVER (PARTITION BY cur.name ORDER BY cur.tix, cur.days DESC) AS rn
+  FROM cur JOIN card_median m ON m.name = cur.name
+  WHERE m.printings = 1 OR cur.tix >= 0.10 * m.median_tix
 )
 SELECT
   name, split_part(name, ' // ', 1) AS front_name,
