@@ -69,7 +69,77 @@ Resources:
       Tags:
         - { Key: Project, Value: mtgo }
 
+  # ---------- mtgo.com: Challenge results ----------
+  IngestChallengesRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: mtgo-ingest-challenges
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: write-sor-challenges
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: WriteOwnPrefix
+                Effect: Allow
+                Action: [s3:PutObject]
+                Resource: !Sub
+                  - arn:aws:s3:::${B}/mtgo/challenges/*
+                  - { B: !ImportValue mtgo-sor-bucket }
+              - Sid: ListOwnPrefix              # to know which events are already in the SOR
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub
+                  - arn:aws:s3:::${B}
+                  - { B: !ImportValue mtgo-sor-bucket }
+                Condition:
+                  StringLike: { "s3:prefix": "mtgo/challenges/*" }
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt IngestChallengesLogs.Arn
+      Tags:
+        - { Key: Project, Value: mtgo }
+
+  IngestChallengesLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/mtgo-ingest-challenges
+      RetentionInDays: 30
+      Tags:
+        - { Key: Project, Value: mtgo }
+
+  IngestChallenges:
+    Type: AWS::Lambda::Function
+    DependsOn: IngestChallengesLogs
+    Properties:
+      FunctionName: mtgo-ingest-challenges
+      Description: New MTGO Challenge results (mtgo.com) -> SOR
+      Runtime: python3.12
+      Architectures: [arm64]
+      Handler: app.handler
+      Code: ../lambdas/ingest_challenges/
+      Role: !GetAtt IngestChallengesRole.Arn
+      MemorySize: 256
+      Timeout: 900                     # the Lambda maximum; MAX_EVENTS keeps a run well below it
+      Environment:
+        Variables:
+          SOR_BUCKET: !ImportValue mtgo-sor-bucket
+          FORMATS: modern,standard,pauper,legacy,pioneer,vintage
+          LOOKBACK_DAYS: "7"
+          MAX_EVENTS: "40"
+      Tags:
+        - { Key: Project, Value: mtgo }
+
 Outputs:
+  IngestChallengesArn:
+    Value: !GetAtt IngestChallenges.Arn
+    Export: { Name: mtgo-ingest-challenges-arn }
   IngestScryfallArn:
     Value: !GetAtt IngestScryfall.Arn
     Export: { Name: mtgo-ingest-scryfall-arn }

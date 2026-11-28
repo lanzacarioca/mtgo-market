@@ -1,0 +1,175 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  MTGO Market data platform - orchestration: the daily Step Functions workflow (ingest, then
+  transform, for prices and Challenges in parallel) and the EventBridge Scheduler that starts it.
+
+Parameters:
+  ScheduleExpression:
+    Type: String
+    Default: cron(0 10 * * ? *)       # 10:00 UTC = 07:00 in Brasilia
+    Description: When the daily run starts (EventBridge Scheduler expression, UTC)
+
+Resources:
+  # ---------- workflow ----------
+  DailyRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: mtgo-daily-workflow
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: states.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: run-pipeline-steps
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: InvokeIngestion
+                Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource:
+                  - !ImportValue mtgo-ingest-scryfall-arn
+                  - !ImportValue mtgo-ingest-challenges-arn
+              - Sid: RunTransformJobs          # .sync: start the job and poll it until it ends
+                Effect: Allow
+                Action: [glue:StartJobRun, glue:GetJobRun, glue:GetJobRuns, glue:BatchStopJobRun]
+                Resource:
+                  - !Sub arn:aws:glue:${AWS::Region}:${AWS::AccountId}:job/mtgo-load-scryfall
+                  - !Sub arn:aws:glue:${AWS::Region}:${AWS::AccountId}:job/mtgo-load-challenges
+      Tags:
+        - { Key: Project, Value: mtgo }
+
+  DailyWorkflow:
+    Type: AWS::StepFunctions::StateMachine
+    Properties:
+      StateMachineName: mtgo-daily
+      StateMachineType: STANDARD          # runs for minutes, exactly once, with a visual history
+      RoleArn: !GetAtt DailyRole.Arn
+      Definition:
+        Comment: Daily MTGO market data - ingest to the SOR, then transform to the SOT
+        StartAt: BothSources
+        States:
+          BothSources:
+            Type: Parallel
+            End: true
+            Branches:
+              # ---- prices: Scryfall ----
+              - StartAt: IngestScryfall
+                States:
+                  IngestScryfall:
+                    Type: Task
+                    Resource: arn:aws:states:::lambda:invoke
+                    Parameters:
+                      FunctionName: !ImportValue mtgo-ingest-scryfall-arn
+                    ResultSelector: { "ingest_date.$": "$.Payload.ingest_date" }
+                    Retry:
+                      - ErrorEquals: [States.TaskFailed]
+                        IntervalSeconds: 60
+                        MaxAttempts: 2
+                        BackoffRate: 2
+                    Next: LoadScryfall
+                  # always runs: the job is idempotent, so a re-run on an already loaded day is harmless
+                  LoadScryfall:
+                    Type: Task
+                    Resource: arn:aws:states:::glue:startJobRun.sync
+                    Parameters:
+                      JobName: mtgo-load-scryfall
+                      Arguments: { "--ingest_date.$": "$.ingest_date" }
+                    Retry:
+                      - ErrorEquals: [States.TaskFailed]
+                        IntervalSeconds: 120
+                        MaxAttempts: 1
+                    End: true
+              # ---- demand: MTGO Challenges ----
+              - StartAt: IngestChallenges
+                States:
+                  IngestChallenges:
+                    Type: Task
+                    Resource: arn:aws:states:::lambda:invoke
+                    Parameters:
+                      FunctionName: !ImportValue mtgo-ingest-challenges-arn
+                    ResultSelector:
+                      "ingest_date.$": "$.Payload.ingest_date"
+                      "saved.$": "$.Payload.saved"
+                    Retry:
+                      - ErrorEquals: [States.TaskFailed]
+                        IntervalSeconds: 300
+                        MaxAttempts: 1
+                    Next: AnyNewEvent
+                  AnyNewEvent:
+                    Type: Choice
+                    Choices:
+                      - Variable: $.saved
+                        NumericGreaterThan: 0
+                        Next: LoadChallenges
+                    Default: NoNewEvents
+                  NoNewEvents:
+                    Type: Succeed
+                  LoadChallenges:
+                    Type: Task
+                    Resource: arn:aws:states:::glue:startJobRun.sync
+                    Parameters:
+                      JobName: mtgo-load-challenges
+                      Arguments:
+                        "--dataset": challenges
+                        "--ingest_date.$": "$.ingest_date"
+                    Retry:
+                      - ErrorEquals: [States.TaskFailed]
+                        IntervalSeconds: 120
+                        MaxAttempts: 1
+                    End: true
+      Tags:
+        - { Key: Project, Value: mtgo }
+
+  # ---------- schedule ----------
+  SchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: mtgo-daily-scheduler
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: scheduler.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId }
+      Policies:
+        - PolicyName: start-daily-workflow
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: states:StartExecution
+                Resource: !Ref DailyWorkflow
+      Tags:
+        - { Key: Project, Value: mtgo }
+
+  ScheduleGroup:                        # schedules themselves cannot be tagged; their group can
+    Type: AWS::Scheduler::ScheduleGroup
+    Properties:
+      Name: mtgo
+      Tags:
+        - { Key: Project, Value: mtgo }
+
+  DailySchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: mtgo-daily
+      GroupName: !Ref ScheduleGroup
+      Description: Starts the daily MTGO market data workflow
+      ScheduleExpression: !Ref ScheduleExpression
+      ScheduleExpressionTimezone: UTC
+      FlexibleTimeWindow: { Mode: "OFF" }
+      State: ENABLED
+      Target:
+        Arn: !Ref DailyWorkflow
+        RoleArn: !GetAtt SchedulerRole.Arn
+        RetryPolicy: { MaximumRetryAttempts: 2 }
+
+Outputs:
+  DailyWorkflowArn:
+    Value: !Ref DailyWorkflow
+    Export: { Name: mtgo-daily-workflow-arn }

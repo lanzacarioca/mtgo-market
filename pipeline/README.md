@@ -8,7 +8,7 @@ of what the MTGO Challenges play (demand), to find market trends. Work in progre
 ```
 sources                    ingestion (Lambda)          SOR (raw, 90 days)         transform (Glue)        SOT (Iceberg, kept)
 Scryfall bulk (daily)  ->  mtgo-ingest-scryfall    ->  scryfall/...jsonl.gz   ->  mtgo-load-scryfall   ->  cards, prices
-mtgo.com Challenges    ->  (next)                  ->  mtgo/challenges/...    ->  mtgo-load-challenges ->  deck_cards
+mtgo.com Challenges    ->  mtgo-ingest-challenges  ->  mtgo/challenges/...    ->  mtgo-load-challenges ->  deck_cards
 MTGJSON (one-time)     ->  manual upload           ->  mtgjson/...json.gz     ->  mtgo-seed-mtgjson    ->  prices (history seed)
 
 query: Athena (workgroup mtgo) over the Glue Data Catalog databases mtgo_sor / mtgo_sot
@@ -35,6 +35,7 @@ query: Athena (workgroup mtgo) over the Glue Data Catalog databases mtgo_sor / m
 | `mtgo-foundation` | `infra/foundation.yaml` | SOR, SOT and artifacts buckets, Glue databases, Athena workgroup (1 GB scan cutoff), $1 monthly budget |
 | `mtgo-transform` | `infra/transform.yaml` | Glue job IAM role (least privilege), Glue Python shell jobs |
 | `mtgo-ingestion` | `infra/ingestion.yaml` | ingestion Lambdas, their IAM roles and log groups |
+| `mtgo-orchestration` | `infra/orchestration.yaml` | Step Functions workflow `mtgo-daily` (both sources in parallel, ingest then transform) and the EventBridge Scheduler that starts it at 10:00 UTC |
 
 ## Design decisions
 
@@ -46,5 +47,4 @@ query: Athena (workgroup mtgo) over the Glue Data Catalog databases mtgo_sor / m
 
 ## Still to build
 
-Challenges ingestion Lambda, daily orchestration (Step Functions + EventBridge Scheduler),
-monitoring (CloudWatch alarms + SNS), table maintenance (OPTIMIZE / VACUUM), CI/CD (GitHub Actions + OIDC).
+Monitoring (CloudWatch alarms + SNS), table maintenance (OPTIMIZE / VACUUM), CI/CD (GitHub Actions + OIDC).
