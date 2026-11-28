@@ -20,6 +20,7 @@ from ledger import dec, items, num, site_json, table, today
 
 UPLOAD_BUCKET = os.environ["UPLOAD_BUCKET"]
 s3 = boto3.client("s3")
+lam = boto3.client("lambda")
 
 
 def reply(status, body, headers=None):
@@ -73,7 +74,10 @@ def put_wishlist(b):
     if qty <= 0:
         table.delete_item(Key={"PK": "WISH", "SK": card})
     else:
+        new = "Item" not in table.get_item(Key={"PK": "WISH", "SK": card})
         table.put_item(Item={"PK": "WISH", "SK": card, "qty": qty, "added": today()})
+        if new:  # a new card needs its price series: rebuild the private series in the background
+            lam.invoke(FunctionName=os.environ["BUILD_SITE_FUNCTION"], InvocationType="Event", Payload=b"{}")
     return reply(200, {"card": card, "qty": max(qty, 0)})
 
 

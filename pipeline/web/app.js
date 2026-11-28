@@ -168,10 +168,9 @@ function renderTrader() {
   const rising = cards.filter(c => c.play_change_pts >= 3 && c.sig !== "expensive" && c.tix != null).sort((a, b) => b.play_change_pts - a.play_change_pts).slice(0, 10);
   const movers = live.filter(c => c.change_30d_pct != null);
   const ups = [...movers].sort((a, b) => b.change_30d_pct - a.change_30d_pct).slice(0, 8).filter(c => c.change_30d_pct > 0);
-  const downs = [...movers].sort((a, b) => a.change_30d_pct - b.change_30d_pct).slice(0, 8).filter(c => c.change_30d_pct < 0);
-  const chips = c => c.formats.sort((a, b) => b.play_pct - a.play_pct).map(f => `<span class="chip" title="${f.play_pct}% of ${FORMATS[f.format]} decks, ${f.avg_copies} copies on average">${FORMATS[f.format]} ${Math.round(f.play_pct)}%</span>`).join("");
+  const chips = c => c.formats.filter((f, i, a) => a.findIndex(x => x.format === f.format) === i).sort((a, b) => b.play_pct - a.play_pct).map(f => `<span class="chip" title="${f.play_pct}% of ${FORMATS[f.format]} decks, ${f.avg_copies} copies on average">${FORMATS[f.format]} ${Math.round(f.play_pct)}%</span>`).join("");
   const dPts = v => v == null ? '<span class="muted">–</span>' : `<span class="${v >= 1 ? "up" : v <= -1 ? "down" : "muted"}">${v > 0 ? "+" : ""}${v.toFixed(1)} pts</span>`;
-  const moverRows = list => list.map(c => `<tr><td class="nm" data-img="${esc(c.image_url)}">${starBtn(c.card_name)} ${esc(c.card_name)}<small>${chips(c)}</small></td>
+  const moverRows = list => list.map(c => `<tr><td class="nm" data-img="${esc(c.image_url)}">${starBtn(c.card_name)} ${esc(c.card_name)}<small>${printing(c)}</small></td>
     <td class="n">${f2(c.tix)}</td><td class="n">${pct(c.change_7d_pct)}</td><td class="n">${pct(c.change_30d_pct)}</td><td>${badge(c.sig)}</td></tr>`).join("") || '<tr><td colspan="5" class="muted">none</td></tr>';
   const mhead = '<thead><tr><th>Card</th><th class="n">Price</th><th class="n">7d</th><th class="n">30d</th><th>Signal</th></tr></thead>';
 
@@ -196,16 +195,15 @@ function renderTrader() {
   ${rising.map(c => `<tr><td class="nm" data-img="${esc(c.image_url)}">${starBtn(c.card_name)} ${esc(c.card_name)}<small>${printing(c)}</small></td><td>${FORMATS[c.format]}</td>
     <td class="n">${c.play_pct_prev}% → ${c.play_pct}%</td><td class="n">${dPts(c.play_change_pts)}</td><td class="n">${f2(c.tix)}</td><td class="n">${pct(c.vs_median_pct, true)}</td><td>${badge(c.sig)}</td></tr>`).join("")}
   </tbody></table></div></section>` : ""}
-  <h2 class="sec">Price momentum (30 days)</h2>
-  <div class="two"><section class="panel"><div class="ph"><h3>Rising</h3></div><div class="tw"><table>${mhead}<tbody>${moverRows(ups)}</tbody></table></div></section>
-  <section class="panel"><div class="ph"><h3>Falling</h3></div><div class="tw"><table>${mhead}<tbody>${moverRows(downs)}</tbody></table></div></section></div>
+  <h2 class="sec">Rising prices (30 days)</h2>
+  <section class="panel"><div class="tw"><table>${mhead}<tbody>${moverRows(ups)}</tbody></table></div></section>
   <h2 class="sec">All staples</h2>
   <section class="panel"><div class="ph"><h3>${cards.length} cards</h3><input class="q" id="st-q" type="search" placeholder="Search"></div>
-  <div class="tw"><table id="st"><thead><tr><th>Card</th><th class="n">Play rate</th><th class="n">Trend</th><th class="n">Price</th><th class="n">vs median</th><th>12m range</th><th>Signal</th><th>90d</th></tr></thead><tbody>
-  ${cards.sort((a, b) => b.play_pct - a.play_pct).map(c => `<tr><td class="nm" data-v="${esc(c.card_name)}" data-img="${esc(c.image_url)}">${starBtn(c.card_name)} ${esc(c.card_name)}<small>${printing(c)}</small></td>
-    <td data-v="${c.play_pct}">${chips(c)}</td><td class="n" data-v="${c.play_change_pts ?? ""}">${dPts(c.play_change_pts)}</td>
+  <div class="tw"><table id="st" class="wide"><thead><tr><th>Card</th><th>Played in</th><th class="n">Play trend</th><th class="n">Price</th><th class="n">vs median</th><th>Signal</th><th>90d</th></tr></thead><tbody>
+  ${cards.sort((a, b) => b.play_pct - a.play_pct).map(c => `<tr title="12 months: low ${f2(c.low_12m)} · median ${f2(c.median_12m)} · high ${f2(c.high_12m)}"><td class="nm" data-v="${esc(c.card_name)}" data-img="${esc(c.image_url)}"><div class="nmrow">${starBtn(c.card_name)}<span>${esc(c.card_name)}<small>${printing(c)}</small></span></div></td>
+    <td data-v="${c.play_pct}"><div class="chips">${chips(c)}</div></td><td class="n" data-v="${c.play_change_pts ?? ""}">${dPts(c.play_change_pts)}</td>
     <td class="n" data-v="${c.tix ?? ""}">${f2(c.tix)}</td><td class="n" data-v="${c.vs_median_pct ?? ""}">${pct(c.vs_median_pct, true)}</td>
-    <td data-v="${c.range_pct ?? ""}">${rangeBar(c)}</td><td data-v="${SIGNAL_ORDER.indexOf(c.sig)}">${badge(c.sig)}</td><td>${spark(MARKET.series[c.catid])}</td></tr>`).join("")}
+    <td data-v="${SIGNAL_ORDER.indexOf(c.sig)}">${badge(c.sig)}</td><td>${spark(MARKET.series[c.catid])}</td></tr>`).join("")}
   </tbody></table></div></section>
   <p class="notes">Staples: cards in at least 5% of a format's decks (main or sideboard) in the MTGO Challenges of the last 30 days.
   Prices: the cheapest tradeable printing (Cardhoarder sell price). Signal: where today's price sits in the last 12 months, unless the price is still falling.</p>`;
@@ -233,7 +231,7 @@ function renderWishlist() {
       <div class="tsub">cheapest tradeable printings</div></div>
   </div>
   <h2 class="sec">Add a card</h2>
-  <section class="panel"><div class="form"><div class="suggest" style="flex:1;max-width:420px"><input class="q" id="add-q" style="width:100%" placeholder="Card name" autocomplete="off"><ul hidden></ul></div>
+  <section class="panel open"><div class="form"><div class="suggest" style="flex:1;max-width:420px"><input class="q" id="add-q" style="width:100%" placeholder="Card name" autocomplete="off"><ul hidden></ul></div>
     <input class="q" id="add-n" type="number" min="1" value="1" style="width:70px"><button class="btn primary" id="add">Add</button>
     <span class="muted">or click ☆ on any card in the Trader tab</span></div></section>
   <h2 class="sec">Wishlist</h2>

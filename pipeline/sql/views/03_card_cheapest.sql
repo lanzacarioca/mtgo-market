@@ -6,7 +6,8 @@
 --   1. tradeable: the printing must be in GoatBots' list (mtgo_sot.tradeable_printings). A card with
 --      NO printing in that list (e.g. a set released after the last list upload) keeps all of them.
 --   2. confirmed: Scryfall must know the printing (set_name is filled by the Scryfall load).
---   3. sane: a printing below 10% of the median of the card's current printings is skipped.
+-- (A first version also skipped printings below 10% of the card's median price: it wrongly dropped real
+-- cheap reprints, e.g. Mox Sapphire VMA at 9.81 next to LEA at 155. The tradeable list made it unneeded.)
 CREATE OR REPLACE VIEW mtgo_gold.card_cheapest AS
 WITH cur AS (
   SELECT c.name, c.catid, c.set_code, c.set_name, c.image_url, s.tix, s.last_date, s.change_7d_pct,
@@ -19,15 +20,13 @@ WITH cur AS (
     AND c.set_name IS NOT NULL                              -- confirmed by Scryfall
 ),
 card AS (
-  SELECT name, approx_percentile(tix, 0.5) AS median_tix, count(*) AS printings,
-         bool_or(tradeable) AS any_tradeable
+  SELECT name, bool_or(tradeable) AS any_tradeable
   FROM cur GROUP BY name
 ),
 ranked AS (
   SELECT cur.*, row_number() OVER (PARTITION BY cur.name ORDER BY cur.tix, cur.days DESC) AS rn
   FROM cur JOIN card m ON m.name = cur.name
-  WHERE (cur.tradeable OR NOT m.any_tradeable)
-    AND (m.printings = 1 OR cur.tix >= 0.10 * m.median_tix)
+  WHERE cur.tradeable OR NOT m.any_tradeable
 )
 SELECT
   name, split_part(name, ' // ', 1) AS front_name,

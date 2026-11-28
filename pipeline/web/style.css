@@ -69,3 +69,6 @@ td.nm{font-weight:500} td.nm small{display:block;color:var(--muted);font-weight:
 .credit{font-size:12px;color:var(--muted);margin-top:28px;text-align:center} .credit a{color:inherit}
 @media (max-width:1000px){.tiles{grid-template-columns:repeat(2,1fr)}.opps{grid-template-columns:1fr 1fr}.two{grid-template-columns:1fr}}
 @media (max-width:640px){.tiles,.opps{grid-template-columns:1fr}.top{flex-wrap:wrap}}
+.panel.open{overflow:visible}
+table.wide td.nm{min-width:240px} .nmrow{display:flex;align-items:flex-start;gap:6px} .nmrow .star{margin-top:-1px}
+table.wide td .chips{max-width:300px}

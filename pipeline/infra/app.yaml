@@ -182,6 +182,7 @@ Resources:
           USER_TABLE: !ImportValue mtgo-user-table
           UPLOAD_BUCKET: !ImportValue mtgo-upload-bucket
           SITE_BUCKET: !ImportValue mtgo-site-bucket
+          BUILD_SITE_FUNCTION: !Ref BuildSite
       Tags:
         - { Key: Project, Value: mtgo }
 
