@@ -1,0 +1,352 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  MTGO Market data platform - app: the user API (API Gateway HTTP API + Cognito JWT authorizer), the
+  Lambda that processes collection uploads, and build-site, which turns the gold layer into the site's data.
+  Deploy with "aws cloudformation package" (uploads the Lambda code to the artifacts bucket).
+
+Resources:
+  # ---------- build-site: gold -> site data ----------
+  BuildSiteRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: mtgo-build-site
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - { Effect: Allow, Principal: { Service: lambda.amazonaws.com }, Action: sts:AssumeRole }
+      Policies:
+        - PolicyName: build-site
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: Athena
+                Effect: Allow
+                Action: [athena:StartQueryExecution, athena:GetQueryExecution, athena:GetQueryResults, athena:GetWorkGroup]
+                Resource: !Sub arn:aws:athena:${AWS::Region}:${AWS::AccountId}:workgroup/mtgo
+              - Sid: CatalogReadAndViews        # reads SOT/gold tables, (re)creates the gold views
+                Effect: Allow
+                Action: [glue:GetDatabase, glue:GetDatabases, glue:GetTable, glue:GetTables, glue:GetPartitions,
+                         glue:CreateTable, glue:UpdateTable]
+                Resource:
+                  - !Sub arn:aws:glue:${AWS::Region}:${AWS::AccountId}:catalog
+                  - !Sub arn:aws:glue:${AWS::Region}:${AWS::AccountId}:database/mtgo_sot
+                  - !Sub arn:aws:glue:${AWS::Region}:${AWS::AccountId}:database/mtgo_gold
+                  - !Sub arn:aws:glue:${AWS::Region}:${AWS::AccountId}:table/mtgo_sot/*
+                  - !Sub arn:aws:glue:${AWS::Region}:${AWS::AccountId}:table/mtgo_gold/*
+              - Sid: ReadSotWriteResults
+                Effect: Allow
+                Action: [s3:GetObject, s3:ListBucket, s3:GetBucketLocation, s3:PutObject]
+                Resource:
+                  - !Sub
+                    - arn:aws:s3:::${B}
+                    - { B: !ImportValue mtgo-sot-bucket }
+                  - !Sub
+                    - arn:aws:s3:::${B}/*
+                    - { B: !ImportValue mtgo-sot-bucket }
+              - Sid: ReadViewSql
+                Effect: Allow
+                Action: [s3:GetObject, s3:ListBucket]
+                Resource:
+                  - !Sub
+                    - arn:aws:s3:::${B}
+                    - { B: !ImportValue mtgo-artifacts-bucket }
+                  - !Sub
+                    - arn:aws:s3:::${B}/sql/*
+                    - { B: !ImportValue mtgo-artifacts-bucket }
+              - Sid: WriteSiteData
+                Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub
+                  - arn:aws:s3:::${B}/data/*
+                  - { B: !ImportValue mtgo-site-bucket }
+              - Sid: WritePrivateSeries
+                Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub
+                  - arn:aws:s3:::${B}/derived/*
+                  - { B: !ImportValue mtgo-upload-bucket }
+              - Sid: ReadUserTable              # which cards you want / own (for the private series)
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !ImportValue mtgo-user-table-arn
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt BuildSiteLogs.Arn
+      Tags:
+        - { Key: Project, Value: mtgo }
+
+  BuildSiteLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/mtgo-build-site
+      RetentionInDays: 30
+      Tags:
+        - { Key: Project, Value: mtgo }
+
+  BuildSite:
+    Type: AWS::Lambda::Function
+    DependsOn: BuildSiteLogs
+    Properties:
+      FunctionName: mtgo-build-site
+      Description: Gold views -> site data (JSON) and private price series
+      Runtime: python3.12
+      Architectures: [arm64]
+      Handler: app.handler
+      Code: ../lambdas/build_site/
+      Role: !GetAtt BuildSiteRole.Arn
+      MemorySize: 1024
+      Timeout: 600
+      Environment:
+        Variables:
+          WORKGROUP: !ImportValue mtgo-athena-workgroup
+          ARTIFACTS_BUCKET: !ImportValue mtgo-artifacts-bucket
+          SITE_BUCKET: !ImportValue mtgo-site-bucket
+          USER_BUCKET: !ImportValue mtgo-upload-bucket
+          USER_TABLE: !ImportValue mtgo-user-table
+      Tags:
+        - { Key: Project, Value: mtgo }
+
+  # ---------- user API ----------
+  UserFunctionsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: mtgo-user-functions
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - { Effect: Allow, Principal: { Service: lambda.amazonaws.com }, Action: sts:AssumeRole }
+      Policies:
+        - PolicyName: user-data
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: UserTable
+                Effect: Allow
+                Action: [dynamodb:Query, dynamodb:GetItem, dynamodb:PutItem, dynamodb:DeleteItem, dynamodb:BatchWriteItem]
+                Resource: !ImportValue mtgo-user-table-arn
+              - Sid: Uploads                   # presigned PUT for uploads, read uploads and the private series
+                Effect: Allow
+                Action: [s3:PutObject, s3:GetObject]
+                Resource: !Sub
+                  - arn:aws:s3:::${B}/*
+                  - { B: !ImportValue mtgo-upload-bucket }
+              - Sid: ListUploads                # GetObject on a missing key answers 404 instead of 403
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub
+                  - arn:aws:s3:::${B}
+                  - { B: !ImportValue mtgo-upload-bucket }
+              - Sid: ReadSiteData               # prices and card lookups
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub
+                  - arn:aws:s3:::${B}/data/*
+                  - { B: !ImportValue mtgo-site-bucket }
+              - Sid: RefreshSeries
+                Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt BuildSite.Arn
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource:
+                  - !GetAtt ApiLogs.Arn
+                  - !GetAtt CollectionLogs.Arn
+      Tags:
+        - { Key: Project, Value: mtgo }
+
+  ApiLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/mtgo-api
+      RetentionInDays: 30
+      Tags:
+        - { Key: Project, Value: mtgo }
+
+  ApiFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: ApiLogs
+    Properties:
+      FunctionName: mtgo-api
+      Description: User API - wishlist, ledger, collection upload URL
+      Runtime: python3.12
+      Architectures: [arm64]
+      Handler: api.handler
+      Code: ../lambdas/user/
+      Role: !GetAtt UserFunctionsRole.Arn
+      MemorySize: 512
+      Timeout: 15
+      Environment:
+        Variables:
+          USER_TABLE: !ImportValue mtgo-user-table
+          UPLOAD_BUCKET: !ImportValue mtgo-upload-bucket
+          SITE_BUCKET: !ImportValue mtgo-site-bucket
+      Tags:
+        - { Key: Project, Value: mtgo }
+
+  HttpApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: mtgo-api
+      ProtocolType: HTTP
+      CorsConfiguration:
+        AllowOrigins: [!ImportValue mtgo-site-url]
+        AllowMethods: [GET, PUT, POST]
+        AllowHeaders: [authorization, content-type]
+        ExposeHeaders: [content-disposition]
+        MaxAge: 3600
+      Tags:
+        Project: mtgo
+
+  JwtAuthorizer:
+    Type: AWS::ApiGatewayV2::Authorizer
+    Properties:
+      ApiId: !Ref HttpApi
+      Name: cognito
+      AuthorizerType: JWT
+      IdentitySource: [$request.header.Authorization]
+      JwtConfiguration:
+        Issuer: !Sub
+          - https://cognito-idp.${AWS::Region}.amazonaws.com/${P}
+          - { P: !ImportValue mtgo-user-pool }
+        Audience: [!ImportValue mtgo-web-client]
+
+  ApiIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt ApiFunction.Arn
+      PayloadFormatVersion: "2.0"
+
+  RouteMe:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /me
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      Target: !Sub integrations/${ApiIntegration}
+  RouteWishlist:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /wishlist
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      Target: !Sub integrations/${ApiIntegration}
+  RouteWishlistDek:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /wishlist.dek
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      Target: !Sub integrations/${ApiIntegration}
+  RoutePaid:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /lots/paid
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      Target: !Sub integrations/${ApiIntegration}
+  RouteLot:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /lots
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      Target: !Sub integrations/${ApiIntegration}
+  RouteUpload:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /collection/upload-url
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      Target: !Sub integrations/${ApiIntegration}
+
+  ApiStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref HttpApi
+      StageName: $default
+      AutoDeploy: true
+      DefaultRouteSettings:                   # cost and abuse guard: one user never needs more
+        ThrottlingBurstLimit: 20
+        ThrottlingRateLimit: 10
+      Tags:
+        Project: mtgo
+
+  ApiInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ApiFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
+
+  # ---------- collection uploads ----------
+  CollectionLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/mtgo-collection
+      RetentionInDays: 30
+      Tags:
+        - { Key: Project, Value: mtgo }
+
+  CollectionFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: CollectionLogs
+    Properties:
+      FunctionName: mtgo-collection
+      Description: Collection upload -> DynamoDB collection + purchase ledger reconciliation
+      Runtime: python3.12
+      Architectures: [arm64]
+      Handler: collection.handler
+      Code: ../lambdas/user/
+      Role: !GetAtt UserFunctionsRole.Arn
+      MemorySize: 512
+      Timeout: 60
+      Environment:
+        Variables:
+          USER_TABLE: !ImportValue mtgo-user-table
+          UPLOAD_BUCKET: !ImportValue mtgo-upload-bucket
+          SITE_BUCKET: !ImportValue mtgo-site-bucket
+          BUILD_SITE_FUNCTION: !Ref BuildSite
+      Tags:
+        - { Key: Project, Value: mtgo }
+
+  CollectionUploadedRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: mtgo-collection-uploaded
+      Description: A collection .dek was uploaded from the site
+      EventPattern:
+        source: [aws.s3]
+        detail-type: [Object Created]
+        detail:
+          bucket: { name: [!ImportValue mtgo-upload-bucket] }
+          object: { key: [{ prefix: uploads/collection/ }] }
+      Targets:
+        - Id: collection
+          Arn: !GetAtt CollectionFunction.Arn
+
+  CollectionInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref CollectionFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt CollectionUploadedRule.Arn
+
+Outputs:
+  ApiUrl:
+    Value: !GetAtt HttpApi.ApiEndpoint
+    Export: { Name: mtgo-api-url }
+  BuildSiteArn:
+    Value: !GetAtt BuildSite.Arn
+    Export: { Name: mtgo-build-site-arn }

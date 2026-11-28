@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MTGO Market</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <header class="top">
+    <div class="logo">MTGO <b>Market</b></div>
+    <nav class="tabs">
+      <a href="#trader">Trader</a><a href="#wishlist">Wishlist</a><a href="#portfolio">Portfolio</a>
+    </nav>
+    <span class="meta" id="updated"></span>
+    <button class="btn ghost" id="auth"></button>
+  </header>
+
+  <section class="tab" id="tab-trader"></section>
+  <section class="tab" id="tab-wishlist" hidden></section>
+  <section class="tab" id="tab-portfolio" hidden></section>
+
+  <img id="cardpop" alt="">
+  <div id="toast" hidden></div>
+  <p class="credit">Prices: <a href="https://www.cardhoarder.com" target="_blank" rel="noopener">Cardhoarder</a> via
+    <a href="https://scryfall.com" target="_blank" rel="noopener">Scryfall</a> and
+    <a href="https://mtgjson.com" target="_blank" rel="noopener">MTGJSON</a> · tradeable printings:
+    <a href="https://www.goatbots.com" target="_blank" rel="noopener">GoatBots</a> · results:
+    <a href="https://www.mtgo.com/decklists" target="_blank" rel="noopener">mtgo.com</a><br>
+    Magic: The Gathering © Wizards of the Coast · Not affiliated with Wizards of the Coast or any of the sources above</p>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

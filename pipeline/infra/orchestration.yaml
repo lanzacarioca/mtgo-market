@@ -32,6 +32,10 @@ Resources:
                 Resource:
                   - !ImportValue mtgo-ingest-scryfall-arn
                   - !ImportValue mtgo-ingest-challenges-arn
+              - Sid: BuildSite
+                Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !ImportValue mtgo-build-site-arn
               - Sid: RunTransformJobs          # .sync: start the job and poll it until it ends
                 Effect: Allow
                 Action: [glue:StartJobRun, glue:GetJobRun, glue:GetJobRuns, glue:BatchStopJobRun]
@@ -53,7 +57,7 @@ Resources:
         States:
           BothSources:
             Type: Parallel
-            End: true
+            Next: BuildSite
             Branches:
               # ---- prices: Scryfall ----
               - StartAt: IngestScryfall
@@ -120,6 +124,17 @@ Resources:
                         IntervalSeconds: 120
                         MaxAttempts: 1
                     End: true
+          # last: turn the fresh SOT/gold data into the site's data
+          BuildSite:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke
+            Parameters:
+              FunctionName: !ImportValue mtgo-build-site-arn
+            Retry:
+              - ErrorEquals: [States.TaskFailed]
+                IntervalSeconds: 120
+                MaxAttempts: 1
+            End: true
       Tags:
         - { Key: Project, Value: mtgo }
 

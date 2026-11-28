@@ -35,7 +35,16 @@ query: Athena (workgroup mtgo) over the Glue Data Catalog databases mtgo_sor / m
 | `mtgo-foundation` | `infra/foundation.yaml` | SOR, SOT and artifacts buckets, Glue databases, Athena workgroup (1 GB scan cutoff), $1 monthly budget |
 | `mtgo-transform` | `infra/transform.yaml` | Glue job IAM role (least privilege), Glue Python shell jobs |
 | `mtgo-ingestion` | `infra/ingestion.yaml` | ingestion Lambdas, their IAM roles and log groups |
+| `mtgo-web` | `infra/web.yaml` | site bucket (private) + CloudFront (OAC), Cognito user pool (hosted login, PKCE), DynamoDB `mtgo-user` (wishlist, collection, purchase ledger; PITR), upload bucket |
+| `mtgo-app` | `infra/app.yaml` | user API (API Gateway HTTP API + Cognito JWT authorizer + Lambda), collection upload processing (S3 event via EventBridge), `build-site` (gold views -> site JSON) |
 | `mtgo-orchestration` | `infra/orchestration.yaml` | Step Functions workflow `mtgo-daily` (both sources in parallel, ingest then transform) and the EventBridge Scheduler that starts it at 10:00 UTC |
+
+## Web app
+
+`web/` is a static single-page app served by CloudFront. The **Trader** tab is public market data
+(`data/market.json`, built daily by `build-site`); **Wishlist** and **Portfolio** come from the user API
+after a Cognito login, so nothing personal is ever written to the site bucket. Collection exports are
+uploaded from the browser straight to S3 with a presigned URL; an S3 event reconciles the ledger.
 
 ## Design decisions
 
@@ -47,4 +56,4 @@ query: Athena (workgroup mtgo) over the Glue Data Catalog databases mtgo_sor / m
 
 ## Still to build
 
-Monitoring (CloudWatch alarms + SNS), table maintenance (OPTIMIZE / VACUUM), CI/CD (GitHub Actions + OIDC).
+Monitoring (CloudWatch alarms + SNS), deploy script / CI/CD for the web files, table maintenance (OPTIMIZE / VACUUM), CI/CD (GitHub Actions + OIDC).

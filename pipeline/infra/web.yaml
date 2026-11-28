@@ -1,0 +1,217 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  MTGO Market data platform - web: the static site (private S3 bucket behind CloudFront), user
+  sign-in (Cognito), the user's data (DynamoDB: wishlist, collection, purchase ledger) and the bucket
+  that receives collection uploads from the browser.
+
+Parameters:
+  UserEmail:
+    Type: String
+    Description: The (only, for now) user; Cognito emails a temporary password to it
+
+Resources:
+  # ---------- static site ----------
+  SiteBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub mtgo-site-${AWS::AccountId}
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      PublicAccessBlockConfiguration:          # private: only CloudFront reads it (OAC)
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      Tags:
+        - { Key: Project, Value: mtgo }
+
+  SiteOriginAccess:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: mtgo-site
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  SiteDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Comment: MTGO Market site
+        Enabled: true
+        DefaultRootObject: index.html
+        HttpVersion: http2and3
+        PriceClass: PriceClass_100              # North America + Europe edges: the cheapest class
+        Origins:
+          - Id: site
+            DomainName: !GetAtt SiteBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt SiteOriginAccess.Id
+            S3OriginConfig: { OriginAccessIdentity: "" }
+        DefaultCacheBehavior:
+          TargetOriginId: site
+          ViewerProtocolPolicy: redirect-to-https
+          Compress: true
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6   # managed CachingOptimized (honors Cache-Control)
+      Tags:
+        - { Key: Project, Value: mtgo }
+
+  SiteBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref SiteBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: CloudFrontOnly
+            Effect: Allow
+            Principal: { Service: cloudfront.amazonaws.com }
+            Action: s3:GetObject
+            Resource: !Sub ${SiteBucket.Arn}/*
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub arn:aws:cloudfront::${AWS::AccountId}:distribution/${SiteDistribution}
+
+  # ---------- sign-in ----------
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: mtgo-users
+      UserPoolTier: LITE                       # free up to 10,000 monthly active users
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: true         # no public sign-up: users are created here
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 12
+          RequireLowercase: true
+          RequireUppercase: true
+          RequireNumbers: true
+          RequireSymbols: false
+      AccountRecoverySetting:
+        RecoveryMechanisms: [{ Name: verified_email, Priority: 1 }]
+      UserPoolTags:
+        Project: mtgo
+
+  UserPoolDomain:                              # hosted login page: https://mtgo-<account>.auth.<region>.amazoncognito.com
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      UserPoolId: !Ref UserPool
+      Domain: !Sub mtgo-${AWS::AccountId}
+      ManagedLoginVersion: 1
+
+  WebClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: mtgo-web
+      UserPoolId: !Ref UserPool
+      GenerateSecret: false                    # a browser app cannot keep a secret: PKCE instead
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: [code]
+      AllowedOAuthScopes: [openid, email]
+      SupportedIdentityProviders: [COGNITO]
+      CallbackURLs: [!Sub "https://${SiteDistribution.DomainName}/"]
+      LogoutURLs: [!Sub "https://${SiteDistribution.DomainName}/"]
+      AccessTokenValidity: 12
+      IdTokenValidity: 12
+      RefreshTokenValidity: 30
+      TokenValidityUnits: { AccessToken: hours, IdToken: hours, RefreshToken: days }
+      PreventUserExistenceErrors: ENABLED
+
+  Owner:
+    Type: AWS::Cognito::UserPoolUser
+    Properties:
+      UserPoolId: !Ref UserPool
+      Username: !Ref UserEmail
+      DesiredDeliveryMediums: [EMAIL]
+      UserAttributes:
+        - { Name: email, Value: !Ref UserEmail }
+        - { Name: email_verified, Value: "true" }
+
+  # ---------- user data ----------
+  UserTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain                     # the purchase ledger cannot be rebuilt from anywhere
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: mtgo-user
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: PK, AttributeType: S }
+        - { AttributeName: SK, AttributeType: S }
+      KeySchema:
+        - { AttributeName: PK, KeyType: HASH }    # entity: WISH, COLL, LOT, META
+        - { AttributeName: SK, KeyType: RANGE }   # card name, CatID or date#seq
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true        # restore to any second of the last 35 days
+      SSESpecification: { SSEEnabled: true }
+      Tags:
+        - { Key: Project, Value: mtgo }
+
+  UploadBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub mtgo-user-${AWS::AccountId}
+      VersioningConfiguration: { Status: Enabled }
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      NotificationConfiguration:
+        EventBridgeConfiguration: { EventBridgeEnabled: true }   # "file uploaded" events
+      CorsConfiguration:                       # the browser uploads straight to S3 with a presigned URL
+        CorsRules:
+          - AllowedMethods: [PUT]
+            AllowedOrigins: [!Sub "https://${SiteDistribution.DomainName}"]
+            AllowedHeaders: ["*"]
+            MaxAge: 3000
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-old-uploads             # the collection lives in DynamoDB; files are a 90-day trail
+            Status: Enabled
+            ExpirationInDays: 90
+            NoncurrentVersionExpiration: { NoncurrentDays: 30 }
+      Tags:
+        - { Key: Project, Value: mtgo }
+
+Outputs:
+  SiteBucketName:
+    Value: !Ref SiteBucket
+    Export: { Name: mtgo-site-bucket }
+  SiteUrl:
+    Value: !Sub https://${SiteDistribution.DomainName}
+    Export: { Name: mtgo-site-url }
+  SiteDistributionId:
+    Value: !Ref SiteDistribution
+    Export: { Name: mtgo-site-distribution }
+  UserPoolId:
+    Value: !Ref UserPool
+    Export: { Name: mtgo-user-pool }
+  UserPoolArn:
+    Value: !GetAtt UserPool.Arn
+    Export: { Name: mtgo-user-pool-arn }
+  WebClientId:
+    Value: !Ref WebClient
+    Export: { Name: mtgo-web-client }
+  AuthDomain:
+    Value: !Sub https://mtgo-${AWS::AccountId}.auth.${AWS::Region}.amazoncognito.com
+    Export: { Name: mtgo-auth-domain }
+  UserTableName:
+    Value: !Ref UserTable
+    Export: { Name: mtgo-user-table }
+  UserTableArn:
+    Value: !GetAtt UserTable.Arn
+    Export: { Name: mtgo-user-table-arn }
+  UploadBucketName:
+    Value: !Ref UploadBucket
+    Export: { Name: mtgo-upload-bucket }
