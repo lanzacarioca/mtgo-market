@@ -7,8 +7,10 @@ Description: >
 Parameters:
   GitHubRepo:
     Type: String
-    Default: lanzacarioca/mtgo-market
-    Description: owner/name of the repository allowed to assume the deploy role
+    Default: lanzacarioca@66363008/mtgo-market@1475530227
+    Description: >
+      Repository allowed to assume the deploy role, as GitHub's immutable OIDC subject writes it
+      (owner@owner_id/name@repo_id: survives renames; see repos/{repo}/actions/oidc/customization/sub)
 
 Resources:
   GitHubOidc:
