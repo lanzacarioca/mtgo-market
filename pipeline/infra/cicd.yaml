@@ -1,8 +1,10 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >
   MTGO Market data platform - CI/CD: lets GitHub Actions deploy without stored AWS keys. GitHub's
-  OIDC provider issues a short-lived token per workflow run; this role trusts only that token when it
-  comes from the main branch of this repository, and can only publish the web files and SQL views.
+  OIDC provider issues a short-lived token per workflow run. Two roles split the power:
+  mtgo-github-deploy (assumed by the workflow, only from main) publishes files and drives
+  CloudFormation on the mtgo-* stacks; mtgo-cloudformation-exec (assumed only by CloudFormation)
+  creates the resources. This stack is deployed by hand: CI cannot change its own permissions.
 
 Parameters:
   GitHubRepo:
@@ -21,6 +23,7 @@ Resources:
       Tags:
         - { Key: Project, Value: mtgo }
 
+  # ---------- assumed by GitHub Actions ----------
   DeployRole:
     Type: AWS::IAM::Role
     Properties:
@@ -54,16 +57,99 @@ Resources:
                   - !Sub ["arn:aws:s3:::${SiteBucket}/index.html", { SiteBucket: !ImportValue mtgo-site-bucket }]
                   - !Sub ["arn:aws:s3:::${SiteBucket}/app.js", { SiteBucket: !ImportValue mtgo-site-bucket }]
                   - !Sub ["arn:aws:s3:::${SiteBucket}/style.css", { SiteBucket: !ImportValue mtgo-site-bucket }]
-              - Sid: SqlViews          # build-site recreates the gold views from here every day
+              - Sid: Artifacts         # SQL views, Glue scripts and packaged Lambda code
                 Effect: Allow
-                Action: [s3:PutObject, s3:DeleteObject]
-                Resource: !Sub ["arn:aws:s3:::${ArtifactsBucket}/sql/*", { ArtifactsBucket: !ImportValue mtgo-artifacts-bucket }]
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
+                Resource:
+                  - !Sub ["arn:aws:s3:::${ArtifactsBucket}/sql/*", { ArtifactsBucket: !ImportValue mtgo-artifacts-bucket }]
+                  - !Sub ["arn:aws:s3:::${ArtifactsBucket}/glue/*", { ArtifactsBucket: !ImportValue mtgo-artifacts-bucket }]
+                  - !Sub ["arn:aws:s3:::${ArtifactsBucket}/lambdas/*", { ArtifactsBucket: !ImportValue mtgo-artifacts-bucket }]
               - Sid: Invalidate
                 Effect: Allow
                 Action: cloudfront:CreateInvalidation
                 Resource: !Sub
                   - arn:aws:cloudfront::${AWS::AccountId}:distribution/${Dist}
                   - Dist: !ImportValue mtgo-site-distribution
+              - Sid: Stacks            # change sets on the project's stacks...
+                Effect: Allow
+                Action:
+                  - cloudformation:CreateChangeSet
+                  - cloudformation:DescribeChangeSet
+                  - cloudformation:ExecuteChangeSet
+                  - cloudformation:DeleteChangeSet
+                  - cloudformation:DescribeStacks
+                  - cloudformation:DescribeStackEvents
+                  - cloudformation:GetTemplateSummary
+                Resource: !Sub arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/mtgo-*/*
+              - Sid: NotThisStack      # ...except this one: CI never edits its own permissions
+                Effect: Deny
+                Action: "cloudformation:*"
+                Resource: !Sub arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/mtgo-cicd/*
+              - Sid: ValidateTemplates
+                Effect: Allow
+                Action: cloudformation:ValidateTemplate
+                Resource: "*"
+              - Sid: HandOverToCloudFormation   # the workflow never creates resources itself
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt CloudFormationExecRole.Arn
+                Condition:
+                  StringEquals: { iam:PassedToService: cloudformation.amazonaws.com }
+      Tags:
+        - { Key: Project, Value: mtgo }
+
+  # ---------- assumed only by CloudFormation ----------
+  CloudFormationExecRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: mtgo-cloudformation-exec
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: cloudformation.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { aws:SourceAccount: !Ref AWS::AccountId }
+      Policies:
+        - PolicyName: project-resources
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: Buckets
+                Effect: Allow
+                Action: "s3:*"
+                Resource: ["arn:aws:s3:::mtgo-*", "arn:aws:s3:::mtgo-*/*"]
+              - Sid: ProjectRoles      # the roles of the pipeline's own functions and jobs
+                Effect: Allow
+                Action: ["iam:*Role", "iam:*RolePolicy", "iam:*RolePolicies", "iam:TagRole", "iam:UntagRole",
+                         "iam:PassRole", "iam:ListRoleTags", "iam:ListAttachedRolePolicies", "iam:ListRolePolicies"]
+                Resource: !Sub arn:aws:iam::${AWS::AccountId}:role/mtgo-*
+              - Sid: NoEscalation      # the CI roles stay out of reach, even from a template
+                Effect: Deny
+                Action: "iam:*"
+                Resource:
+                  - !Sub arn:aws:iam::${AWS::AccountId}:role/mtgo-github-deploy
+                  - !Sub arn:aws:iam::${AWS::AccountId}:role/mtgo-cloudformation-exec
+                  - !Sub arn:aws:iam::${AWS::AccountId}:oidc-provider/*
+              - Sid: Functions
+                Effect: Allow
+                Action: "lambda:*"
+                Resource: !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:mtgo-*
+              - Sid: Tables
+                Effect: Allow
+                Action: "dynamodb:*"
+                Resource: !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/mtgo-*
+              - Sid: Workflow
+                Effect: Allow
+                Action: "states:*"
+                Resource: !Sub arn:aws:states:${AWS::Region}:${AWS::AccountId}:stateMachine:mtgo-*
+              # services whose resources get generated ids (distribution, API, user pool...): account-wide
+              - Sid: Services
+                Effect: Allow
+                Action: ["glue:*", "athena:*", "logs:*", "events:*", "scheduler:*", "apigateway:*",
+                         "cognito-idp:*", "cloudfront:*", "budgets:*", "cloudwatch:*", "sns:*"]
+                Resource: "*"
       Tags:
         - { Key: Project, Value: mtgo }
 
@@ -71,3 +157,6 @@ Outputs:
   DeployRoleArn:
     Value: !GetAtt DeployRole.Arn
     Export: { Name: mtgo-github-deploy-role }
+  CloudFormationExecRoleArn:
+    Value: !GetAtt CloudFormationExecRole.Arn
+    Export: { Name: mtgo-cloudformation-exec-role }
