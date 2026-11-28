@@ -130,15 +130,31 @@ function sortable(table) {
   }));
 }
 
+// rich hover panel for table rows: card image + price, signal, formats and the 90-day chart (like the opportunity cards).
+// A row registers its data with pop(...) and gets a data-pop key; plain data-img elements only show the image.
+const POP = new Map();
+const pop = (c, series) => { const k = String(POP.size); POP.set(k, {c, series}); return `data-pop="${k}"`; };
+function popHtml({c, series}) {
+  const img = c.image_url ? `<img src="${esc(c.image_url.replace("/normal/", "/large/"))}" alt="">` : "";
+  return `${img}<div class="pop-info"><h4>${esc(c.card_name || c.name || c.card)}</h4><div class="muted">${printing(c)}</div>
+    <div class="px">${f2(c.tix)} <small>Tix</small></div><div>${pct(c.vs_median_pct, true)} <span class="muted">vs median</span>
+    · ${pct(c.change_30d_pct)} <span class="muted">30d</span></div>
+    <div style="margin-top:6px">${badge(signal(c))}</div>
+    ${c.formats ? `<div class="chips">${c.formats}</div>` : ""}
+    <div class="chartbox">${chart(series, c.median_12m)}</div></div>`;
+}
 function cardPopup(root) {
-  const pop = $("#cardpop");
-  root.querySelectorAll("[data-img]").forEach(el => {
-    const url = el.dataset.img; if (!url) return;
-    el.addEventListener("mouseenter", () => { pop.src = url.replace("/normal/", "/large/"); pop.style.display = "block"; });
-    el.addEventListener("mouseleave", () => pop.style.display = "none");
-    el.addEventListener("mousemove", e => { const w = pop.offsetWidth, h = pop.offsetHeight, x = e.clientX + 28;
-      pop.style.left = (x + w > innerWidth ? e.clientX - w - 28 : x) + "px";
-      pop.style.top = Math.max(8, Math.min(e.clientY - h / 2, innerHeight - h - 8)) + "px"; });
+  const box = $("#cardpop");
+  root.querySelectorAll("[data-pop], [data-img]").forEach(el => {
+    const item = POP.get(el.dataset.pop), url = el.dataset.img;
+    if (!item && !url) return;
+    el.addEventListener("mouseenter", () => {
+      box.innerHTML = item ? popHtml(item) : `<img src="${esc(url.replace("/normal/", "/large/"))}" alt="">`;
+      box.classList.toggle("rich", !!item); box.style.display = "flex"; });
+    el.addEventListener("mouseleave", () => box.style.display = "none");
+    el.addEventListener("mousemove", e => { const w = box.offsetWidth, h = box.offsetHeight, x = e.clientX + 28;
+      box.style.left = Math.max(8, x + w > innerWidth ? e.clientX - w - 28 : x) + "px";
+      box.style.top = Math.max(8, Math.min(e.clientY - h / 2, innerHeight - h - 8)) + "px"; });
   });
 }
 
@@ -155,22 +171,26 @@ function bindStars(root) {
 
 // ---------------------------------------------------------------- Trader tab (public)
 function renderTrader() {
+  POP.clear();
   const el = $("#tab-trader"), fmt = el.dataset.fmt || "";
   const all = MARKET.staples.filter(s => !fmt || s.format === fmt);
   // one row per card: the format where it is played the most
   const byCard = new Map();
   for (const s of all) { const p = byCard.get(s.card_name); if (!p || s.play_pct > p.play_pct) byCard.set(s.card_name, s); }
-  const cards = [...byCard.values()].map(s => ({...s, sig: signal(s), formats: all.filter(x => x.card_name === s.card_name)}));
-  const live = cards.filter(c => c.tix != null && c.tix >= MIN_PRICE);
+  // a staple worth cents is practically free: not a trading opportunity, so it is left out of the whole tab
+  const cards = [...byCard.values()].filter(s => s.tix != null && s.tix >= MIN_PRICE)
+    .map(s => ({...s, sig: signal(s), formats: all.filter(x => x.card_name === s.card_name)}));
+  const live = cards;
   const decks = Object.entries(MARKET.formats).filter(([f]) => !fmt || f === fmt);
   const goods = live.filter(c => c.sig === "great" || c.sig === "good");
   const top = goods.sort((a, b) => a.pct - b.pct || a.vs_median_pct - b.vs_median_pct).slice(0, 6);
-  const rising = cards.filter(c => c.play_change_pts >= 3 && c.sig !== "expensive" && c.tix != null).sort((a, b) => b.play_change_pts - a.play_change_pts).slice(0, 10);
+  const rising = cards.filter(c => c.play_change_pts >= 3 && c.sig !== "expensive").sort((a, b) => b.play_change_pts - a.play_change_pts).slice(0, 10);
   const movers = live.filter(c => c.change_30d_pct != null);
   const ups = [...movers].sort((a, b) => b.change_30d_pct - a.change_30d_pct).slice(0, 8).filter(c => c.change_30d_pct > 0);
   const chips = c => c.formats.filter((f, i, a) => a.findIndex(x => x.format === f.format) === i).sort((a, b) => b.play_pct - a.play_pct).map(f => `<span class="chip" title="${f.play_pct}% of ${FORMATS[f.format]} decks, ${f.avg_copies} copies on average">${FORMATS[f.format]} ${Math.round(f.play_pct)}%</span>`).join("");
   const dPts = v => v == null ? '<span class="muted">–</span>' : `<span class="${v >= 1 ? "up" : v <= -1 ? "down" : "muted"}">${v > 0 ? "+" : ""}${v.toFixed(1)} pts</span>`;
-  const moverRows = list => list.map(c => `<tr><td class="nm" data-img="${esc(c.image_url)}">${starBtn(c.card_name)} ${esc(c.card_name)}<small>${printing(c)}</small></td>
+  const tpop = c => pop({...c, formats: chips(c)}, MARKET.series[c.catid]);
+  const moverRows = list => list.map(c => `<tr><td class="nm" ${tpop(c)}>${starBtn(c.card_name)} ${esc(c.card_name)}<small>${printing(c)}</small></td>
     <td class="n">${f2(c.tix)}</td><td class="n">${pct(c.change_7d_pct)}</td><td class="n">${pct(c.change_30d_pct)}</td><td>${badge(c.sig)}</td></tr>`).join("") || '<tr><td colspan="5" class="muted">none</td></tr>';
   const mhead = '<thead><tr><th>Card</th><th class="n">Price</th><th class="n">7d</th><th class="n">30d</th><th>Signal</th></tr></thead>';
 
@@ -178,8 +198,8 @@ function renderTrader() {
   <div class="tiles">
     <div class="tile"><div class="tl">Decks analyzed (30 days)</div><div class="tv">${decks.reduce((a, [, d]) => a + d.decks, 0).toLocaleString()}</div>
       <div class="tsub">${decks.reduce((a, [, d]) => a + d.events, 0)} Challenges · ${decks.length} format${decks.length > 1 ? "s" : ""}</div></div>
-    <div class="tile"><div class="tl">Staples</div><div class="tv">${cards.length}</div><div class="tsub">in at least 5% of a format's decks</div></div>
-    <div class="tile"><div class="tl">Good prices</div><div class="tv">${goods.length} <small>/ ${live.length}</small></div><div class="tsub">from ${f2(MIN_PRICE)} Tix up</div></div>
+    <div class="tile"><div class="tl">Staples</div><div class="tv">${cards.length}</div><div class="tsub">in 5%+ of a format's decks · from ${f2(MIN_PRICE)} Tix</div></div>
+    <div class="tile"><div class="tl">Good prices</div><div class="tv">${goods.length} <small>/ ${live.length}</small></div><div class="tsub">great or good signal today</div></div>
     <div class="tile"><div class="tl">Format</div><div class="tv"><select class="q" id="fmt"><option value="">All formats</option>
       ${Object.entries(FORMATS).map(([k, v]) => `<option value="${k}"${k === fmt ? " selected" : ""}>${v}</option>`).join("")}</select></div></div>
   </div>
@@ -192,7 +212,7 @@ function renderTrader() {
     <div class="chartbox">${chart(MARKET.series[c.catid], c.median_12m)}</div></article>`).join("") || '<p class="muted">No staple has a good price today.</p>'}</div>
   ${rising.length ? `<h2 class="sec">Rising demand</h2><section class="panel"><p class="notes" style="padding:0 16px">Played more than in the 30 days before (at least +3 points) and not expensive yet: demand tends to move the price next.</p>
   <div class="tw"><table><thead><tr><th>Card</th><th>Format</th><th class="n">Play rate</th><th class="n">Change</th><th class="n">Price</th><th class="n">vs median</th><th>Signal</th></tr></thead><tbody>
-  ${rising.map(c => `<tr><td class="nm" data-img="${esc(c.image_url)}">${starBtn(c.card_name)} ${esc(c.card_name)}<small>${printing(c)}</small></td><td>${FORMATS[c.format]}</td>
+  ${rising.map(c => `<tr><td class="nm" ${tpop(c)}>${starBtn(c.card_name)} ${esc(c.card_name)}<small>${printing(c)}</small></td><td>${FORMATS[c.format]}</td>
     <td class="n">${c.play_pct_prev}% → ${c.play_pct}%</td><td class="n">${dPts(c.play_change_pts)}</td><td class="n">${f2(c.tix)}</td><td class="n">${pct(c.vs_median_pct, true)}</td><td>${badge(c.sig)}</td></tr>`).join("")}
   </tbody></table></div></section>` : ""}
   <h2 class="sec">Rising prices (30 days)</h2>
@@ -200,12 +220,13 @@ function renderTrader() {
   <h2 class="sec">All staples</h2>
   <section class="panel"><div class="ph"><h3>${cards.length} cards</h3><input class="q" id="st-q" type="search" placeholder="Search"></div>
   <div class="tw"><table id="st" class="wide"><thead><tr><th>Card</th><th>Played in</th><th class="n">Play trend</th><th class="n">Price</th><th class="n">vs median</th><th>Signal</th><th>90d</th></tr></thead><tbody>
-  ${cards.sort((a, b) => b.play_pct - a.play_pct).map(c => `<tr title="12 months: low ${f2(c.low_12m)} · median ${f2(c.median_12m)} · high ${f2(c.high_12m)}"><td class="nm" data-v="${esc(c.card_name)}" data-img="${esc(c.image_url)}"><div class="nmrow">${starBtn(c.card_name)}<span>${esc(c.card_name)}<small>${printing(c)}</small></span></div></td>
+  ${cards.sort((a, b) => b.play_pct - a.play_pct).map(c => `<tr title="12 months: low ${f2(c.low_12m)} · median ${f2(c.median_12m)} · high ${f2(c.high_12m)}"><td class="nm" data-v="${esc(c.card_name)}" ${tpop(c)}><div class="nmrow">${starBtn(c.card_name)}<span>${esc(c.card_name)}<small>${printing(c)}</small></span></div></td>
     <td data-v="${c.play_pct}"><div class="chips">${chips(c)}</div></td><td class="n" data-v="${c.play_change_pts ?? ""}">${dPts(c.play_change_pts)}</td>
     <td class="n" data-v="${c.tix ?? ""}">${f2(c.tix)}</td><td class="n" data-v="${c.vs_median_pct ?? ""}">${pct(c.vs_median_pct, true)}</td>
     <td data-v="${SIGNAL_ORDER.indexOf(c.sig)}">${badge(c.sig)}</td><td>${spark(MARKET.series[c.catid])}</td></tr>`).join("")}
   </tbody></table></div></section>
-  <p class="notes">Staples: cards in at least 5% of a format's decks (main or sideboard) in the MTGO Challenges of the last 30 days.
+  <p class="notes">Staples: cards in at least 5% of a format's decks (main or sideboard) in the MTGO Challenges of the last 30 days,
+  priced from ${f2(MIN_PRICE)} Tix (cheaper cards are practically free, so they are left out).
   Prices: the cheapest tradeable printing (Cardhoarder sell price). Signal: where today's price sits in the last 12 months, unless the price is still falling.</p>`;
   $("#fmt").addEventListener("change", e => { el.dataset.fmt = e.target.value; renderTrader(); });
   $("#st-q").addEventListener("input", e => { const q = e.target.value.toLowerCase();
@@ -217,6 +238,7 @@ function renderTrader() {
 const signInPanel = what => `<div class="panel empty">Sign in to see ${what}.<br><br><button class="btn primary" onclick="login()">Sign in</button></div>`;
 
 function renderWishlist() {
+  POP.clear();
   const el = $("#tab-wishlist");
   if (!ME) { el.innerHTML = signInPanel("and edit your wishlist"); return; }
   const rows = ME.wishlist.map(w => ({...w, sig: signal(w)}));
@@ -236,7 +258,7 @@ function renderWishlist() {
     <span class="muted">or click ☆ on any card in the Trader tab</span></div></section>
   <h2 class="sec">Wishlist</h2>
   <section class="panel">${rows.length ? `<div class="tw"><table id="wl"><thead><tr><th>Card</th><th class="n">Qty</th><th class="n">Price</th><th class="n">30d</th><th class="n">vs median</th><th>12m range</th><th>Signal</th><th>90d</th><th class="n">Total</th></tr></thead><tbody>
-  ${rows.sort((a, b) => (a.vs_median_pct ?? 99) - (b.vs_median_pct ?? 99)).map(w => `<tr><td class="nm" data-v="${esc(w.card)}" data-img="${esc(w.image_url)}">${esc(w.card)}<small>${printing(w)}</small></td>
+  ${rows.sort((a, b) => (a.vs_median_pct ?? 99) - (b.vs_median_pct ?? 99)).map(w => `<tr><td class="nm" data-v="${esc(w.card)}" ${pop(w, ME.series[w.catid])}>${esc(w.card)}<small>${printing(w)}</small></td>
     <td class="n" data-v="${w.qty}"><span class="qty"><button class="btn sm" data-q="${esc(w.card)}" data-d="-1">−</button>${w.qty}<button class="btn sm" data-q="${esc(w.card)}" data-d="1">+</button></span></td>
     <td class="n" data-v="${w.tix ?? ""}">${f2(w.tix)}</td><td class="n" data-v="${w.change_30d_pct ?? ""}">${pct(w.change_30d_pct)}</td>
     <td class="n" data-v="${w.vs_median_pct ?? ""}">${pct(w.vs_median_pct, true)}</td><td data-v="${w.range_pct ?? ""}">${rangeBar(w)}</td>
@@ -270,6 +292,7 @@ function renderWishlist() {
 
 // ---------------------------------------------------------------- Portfolio tab
 function renderPortfolio() {
+  POP.clear();
   const el = $("#tab-portfolio");
   if (!ME) { el.innerHTML = signInPanel("your collection and profit"); return; }
   const rows = ME.collection.map(c => {
@@ -305,7 +328,7 @@ function renderPortfolio() {
   <h2 class="sec">Holdings</h2>
   <section class="panel"><div class="ph"><h3>${rows.length} printings</h3><input class="q" id="pf-q" type="search" placeholder="Search"></div>
   <div class="tw"><table id="pf"><thead><tr><th>Card</th><th class="n">Qty</th><th class="n">Price</th><th class="n">30d</th><th>90d</th><th class="n">Total</th><th class="n">Avg cost</th><th class="n">P/L</th></tr></thead><tbody>
-  ${rows.sort((a, b) => (b.total ?? -1) - (a.total ?? -1)).map(r => `<tr><td class="nm" data-v="${esc(r.name)}" data-img="${esc(r.image_url)}">${esc(r.name)}<small>${printing(r)}</small></td>
+  ${rows.sort((a, b) => (b.total ?? -1) - (a.total ?? -1)).map(r => `<tr><td class="nm" data-v="${esc(r.name)}" ${pop(r, ME.series[r.catid])}>${esc(r.name)}<small>${printing(r)}</small></td>
     <td class="n" data-v="${r.qty}">${r.qty}</td><td class="n" data-v="${r.price ?? ""}">${f2(r.price)}</td><td class="n" data-v="${r.change_30d_pct ?? ""}">${pct(r.change_30d_pct)}</td>
     <td>${spark(ME.series[r.catid])}</td><td class="n" data-v="${r.total ?? ""}">${f2(r.total)}</td>
     <td class="n" data-v="${r.p?.avg ?? ""}">${f2(r.p?.avg)}${r.p && (r.p.estimated || r.p.unknown) ? ' <small class="muted" title="Includes an estimated price">est.</small>' : ""}</td>

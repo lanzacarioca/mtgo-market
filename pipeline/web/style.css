@@ -63,7 +63,13 @@ td.nm{font-weight:500} td.nm small{display:block;color:var(--muted);font-weight:
  background:var(--surface);border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.12);max-height:280px;overflow:auto}
 .suggest li{padding:6px 8px;border-radius:6px;cursor:pointer} .suggest li:hover,.suggest li.on{background:var(--neutral-bg)}
 .qty{display:inline-flex;align-items:center;gap:4px}
-#cardpop{position:fixed;z-index:20;width:63mm;height:88mm;border-radius:3.5mm;pointer-events:none;display:none;box-shadow:0 12px 32px rgba(0,0,0,.35)}
+#cardpop{position:fixed;z-index:20;pointer-events:none;display:none;gap:14px;align-items:flex-start}
+#cardpop img{width:63mm;height:88mm;border-radius:3.5mm;flex:none;box-shadow:0 12px 32px rgba(0,0,0,.35)}
+#cardpop.rich{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px;box-shadow:0 12px 32px rgba(0,0,0,.25)}
+#cardpop.rich img{box-shadow:none}
+.pop-info{width:300px;display:flex;flex-direction:column;gap:4px} .pop-info h4{margin:0;font-size:15px}
+.pop-info .px{font-size:24px;font-weight:600;margin:6px 0 0} .pop-info .px small{font-size:12px;color:var(--muted)}
+.pop-info .chips{margin-top:6px} .pop-info .chartbox{margin-top:8px}
 #toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:10px 16px;border-radius:8px;z-index:30}
 .notes{font-size:12.5px;color:var(--muted);margin-top:16px;line-height:1.6}
 .credit{font-size:12px;color:var(--muted);margin-top:28px;text-align:center} .credit a{color:inherit}
