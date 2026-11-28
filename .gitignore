@@ -1,13 +1,13 @@
-# Local data: database, caches and downloaded files (each user builds/downloads their own)
+# Local personal data (purchase ledger kept until it is fully managed in AWS)
 data/
-*.zip
-*.part
 
-# Generated dashboard
-dashboard.html
-site/
+# Session notes (not part of the project)
+NEXT_SESSION.md
 
 # Python
 __pycache__/
 *.pyc
 .venv/
+
+# Partial downloads
+*.part
