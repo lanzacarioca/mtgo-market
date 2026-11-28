@@ -131,6 +131,37 @@ Resources:
       Tags:
         Project: mtgo
 
+  # GoatBots card definitions (uploaded by hand) -> tradeable_printings. Run after each upload.
+  LoadGoatbotsDefsJob:
+    Type: AWS::Glue::Job
+    Properties:
+      Name: mtgo-load-goatbots-defs
+      Description: GoatBots card definitions (SOR -> SOT tradeable_printings)
+      Role: !GetAtt GlueJobRole.Arn
+      Command:
+        Name: pythonshell
+        PythonVersion: "3.9"
+        ScriptLocation: !Sub
+          - s3://${B}/glue/load_goatbots_defs.py
+          - { B: !ImportValue mtgo-artifacts-bucket }
+      MaxCapacity: 0.0625
+      MaxRetries: 0
+      Timeout: 15
+      ExecutionProperty: { MaxConcurrentRuns: 1 }
+      DefaultArguments:
+        library-set: analytics
+        --extra-py-files: !Sub
+          - s3://${B}/glue/athena.py
+          - { B: !ImportValue mtgo-artifacts-bucket }
+        --sor_bucket: !ImportValue mtgo-sor-bucket
+        --sot_bucket: !ImportValue mtgo-sot-bucket
+        --artifacts_bucket: !ImportValue mtgo-artifacts-bucket
+        --workgroup: !ImportValue mtgo-athena-workgroup
+        --ingest_date: "2026-11-28"
+        --enable-job-insights: "false"
+      Tags:
+        Project: mtgo
+
   # MTGO Challenges -> deck_cards. Small files: the minimum capacity (1/16 DPU) is enough.
   LoadChallengesJob:
     Type: AWS::Glue::Job
