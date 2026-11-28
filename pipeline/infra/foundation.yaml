@@ -132,6 +132,14 @@ Resources:
         Description: Cleaned, typed and partitioned data (Parquet)
         LocationUri: !Sub s3://${SotBucket}/
 
+  GoldDatabase:
+    Type: AWS::Glue::Database
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseInput:
+        Name: mtgo_gold
+        Description: Consumption layer - Athena views over the SOT that answer the dashboard's questions
+
   # ---------- query ----------
   AthenaWorkGroup:
     Type: AWS::Athena::WorkGroup
