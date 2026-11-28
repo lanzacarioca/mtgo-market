@@ -1,0 +1,71 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  MTGO Market data platform - CI/CD: lets GitHub Actions deploy without stored AWS keys. GitHub's
+  OIDC provider issues a short-lived token per workflow run; this role trusts only that token when it
+  comes from the main branch of this repository, and can only publish the web files and SQL views.
+
+Parameters:
+  GitHubRepo:
+    Type: String
+    Default: lanzacarioca/mtgo-market
+    Description: owner/name of the repository allowed to assume the deploy role
+
+Resources:
+  GitHubOidc:
+    Type: AWS::IAM::OIDCProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+      Tags:
+        - { Key: Project, Value: mtgo }
+
+  DeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: mtgo-github-deploy
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Federated: !Ref GitHubOidc }
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub repo:${GitHubRepo}:ref:refs/heads/main
+      Policies:
+        - PolicyName: deploy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ListBuckets
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource:
+                  - !Sub ["arn:aws:s3:::${SiteBucket}", { SiteBucket: !ImportValue mtgo-site-bucket }]
+                  - !Sub ["arn:aws:s3:::${ArtifactsBucket}", { ArtifactsBucket: !ImportValue mtgo-artifacts-bucket }]
+              - Sid: WebFiles          # the app only; config.json and data/ are written by the pipeline
+                Effect: Allow
+                Action: [s3:PutObject, s3:DeleteObject]
+                Resource:
+                  - !Sub ["arn:aws:s3:::${SiteBucket}/index.html", { SiteBucket: !ImportValue mtgo-site-bucket }]
+                  - !Sub ["arn:aws:s3:::${SiteBucket}/app.js", { SiteBucket: !ImportValue mtgo-site-bucket }]
+                  - !Sub ["arn:aws:s3:::${SiteBucket}/style.css", { SiteBucket: !ImportValue mtgo-site-bucket }]
+              - Sid: SqlViews          # build-site recreates the gold views from here every day
+                Effect: Allow
+                Action: [s3:PutObject, s3:DeleteObject]
+                Resource: !Sub ["arn:aws:s3:::${ArtifactsBucket}/sql/*", { ArtifactsBucket: !ImportValue mtgo-artifacts-bucket }]
+              - Sid: Invalidate
+                Effect: Allow
+                Action: cloudfront:CreateInvalidation
+                Resource: !Sub
+                  - arn:aws:cloudfront::${AWS::AccountId}:distribution/${Dist}
+                  - Dist: !ImportValue mtgo-site-distribution
+      Tags:
+        - { Key: Project, Value: mtgo }
+
+Outputs:
+  DeployRoleArn:
+    Value: !GetAtt DeployRole.Arn
+    Export: { Name: mtgo-github-deploy-role }

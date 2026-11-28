@@ -1,0 +1,49 @@
+# Publishes the web app and the SQL views on every push to main that touches them.
+# AWS access comes from GitHub's OIDC token and the mtgo-github-deploy role (pipeline/infra/cicd.yaml):
+# no AWS keys are stored in the repository.
+name: deploy
+
+on:
+  push:
+    branches: [main]
+    paths: ["pipeline/web/**", "pipeline/sql/**", ".github/workflows/deploy.yml"]
+  workflow_dispatch:
+
+permissions:
+  id-token: write   # to request the OIDC token
+  contents: read
+
+concurrency: deploy
+
+env:
+  AWS_REGION: us-east-1
+  ROLE_ARN: arn:aws:iam::113447430230:role/mtgo-github-deploy
+  SITE_BUCKET: mtgo-site-113447430230
+  ARTIFACTS_BUCKET: mtgo-artifacts-113447430230
+  DISTRIBUTION_ID: E1UIW2CBB9OLYN
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # SQL first: build-site recreates the gold views from these files on its next run
+      - name: SQL views and DDL
+        run: aws s3 sync pipeline/sql "s3://$ARTIFACTS_BUCKET/sql" --delete
+
+      # the app files only: config.json and data/ belong to the pipeline
+      - name: Web app
+        run: |
+          put() { aws s3 cp "pipeline/web/$1" "s3://$SITE_BUCKET/$1" --content-type "$2; charset=utf-8" --cache-control no-cache; }
+          put index.html text/html
+          put app.js text/javascript
+          put style.css text/css
+
+      - name: Invalidate CloudFront
+        run: aws cloudfront create-invalidation --distribution-id "$DISTRIBUTION_ID" --paths "/" "/index.html" "/app.js" "/style.css"
