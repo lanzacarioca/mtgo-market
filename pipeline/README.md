@@ -1,0 +1,50 @@
+# MTGO Market - data platform (AWS)
+
+A serverless data lake that keeps a long-term history of Magic: The Gathering Online card prices and
+of what the MTGO Challenges play (demand), to find market trends. Work in progress.
+
+## Architecture
+
+```
+sources                    ingestion (Lambda)          SOR (raw, 90 days)         transform (Glue)        SOT (Iceberg, kept)
+Scryfall bulk (daily)  ->  mtgo-ingest-scryfall    ->  scryfall/...jsonl.gz   ->  mtgo-load-scryfall   ->  cards, prices
+mtgo.com Challenges    ->  (next)                  ->  mtgo/challenges/...    ->  mtgo-load-challenges ->  deck_cards
+MTGJSON (one-time)     ->  manual upload           ->  mtgjson/...json.gz     ->  mtgo-seed-mtgjson    ->  prices (history seed)
+
+query: Athena (workgroup mtgo) over the Glue Data Catalog databases mtgo_sor / mtgo_sot
+```
+
+- **SOR** (system of record): files exactly as the source sends them, partitioned by `ingest_date=`.
+  A 90-day safety net for reprocessing; a lifecycle rule deletes older files.
+- **SOT** (system of truth): Apache Iceberg tables (Parquet + zstd), written with Athena `MERGE`
+  from a Parquet staging table, so every load is idempotent. Kept forever.
+- Every resource is defined in CloudFormation and tagged `Project=mtgo`.
+
+## Tables (`mtgo_sot`)
+
+| Table | Grain | Partitioning |
+|---|---|---|
+| `prices` | one Cardhoarder sell price per printing (CatID) per day | `month(price_date)` |
+| `cards` | one row per MTGO printing, current version (SCD type 1) | none |
+| `deck_cards` | one row per card of each Challenge deck | `month(event_date)` |
+
+## Stacks
+
+| Stack | Template | Contents |
+|---|---|---|
+| `mtgo-foundation` | `infra/foundation.yaml` | SOR, SOT and artifacts buckets, Glue databases, Athena workgroup (1 GB scan cutoff), $1 monthly budget |
+| `mtgo-transform` | `infra/transform.yaml` | Glue job IAM role (least privilege), Glue Python shell jobs |
+| `mtgo-ingestion` | `infra/ingestion.yaml` | ingestion Lambdas, their IAM roles and log groups |
+
+## Design decisions
+
+- **Python shell over Spark** for the Glue jobs: daily volumes are a few MB; 1/16 DPU costs about
+  $0.001 per run, Spark would cost ~30x more for no gain.
+- **No crawlers**: schemas are known and stable, so tables are created with DDL kept in `sql/ddl/`.
+- **Foils are left out** of prices and cards.
+- **mtgo.com has no results API**: each event page embeds its results as JSON, which is extracted as is.
+
+## Still to build
+
+Challenges ingestion Lambda, daily orchestration (Step Functions + EventBridge Scheduler),
+monitoring (CloudWatch alarms + SNS), table maintenance (OPTIMIZE / VACUUM), CI/CD (GitHub Actions + OIDC).

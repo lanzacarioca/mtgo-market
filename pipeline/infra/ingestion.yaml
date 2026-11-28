@@ -1,0 +1,75 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  MTGO Market data platform - ingestion: the Lambdas that fetch data from the sources and store it,
+  unchanged, in the SOR. Each one may only WRITE its own prefix of the SOR bucket.
+  Deploy with "aws cloudformation package" (uploads the Lambda code to the artifacts bucket).
+
+Resources:
+  # ---------- Scryfall: daily bulk file ----------
+  IngestScryfallRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: mtgo-ingest-scryfall
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: write-sor-scryfall
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: WriteOwnPrefix
+                Effect: Allow
+                Action: [s3:PutObject, s3:GetObject, s3:AbortMultipartUpload]
+                Resource: !Sub
+                  - arn:aws:s3:::${B}/scryfall/*
+                  - { B: !ImportValue mtgo-sor-bucket }
+              - Sid: ListForExistenceCheck      # lets HeadObject answer 404 instead of 403
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub
+                  - arn:aws:s3:::${B}
+                  - { B: !ImportValue mtgo-sor-bucket }
+                Condition:
+                  StringLike: { "s3:prefix": "scryfall/*" }
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt IngestScryfallLogs.Arn
+      Tags:
+        - { Key: Project, Value: mtgo }
+
+  IngestScryfallLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/mtgo-ingest-scryfall
+      RetentionInDays: 30              # logs are not kept forever (and not billed forever)
+      Tags:
+        - { Key: Project, Value: mtgo }
+
+  IngestScryfall:
+    Type: AWS::Lambda::Function
+    DependsOn: IngestScryfallLogs
+    Properties:
+      FunctionName: mtgo-ingest-scryfall
+      Description: Daily Scryfall bulk file -> SOR (unchanged)
+      Runtime: python3.12
+      Architectures: [arm64]           # Graviton: ~20% cheaper per GB-second
+      Handler: app.handler
+      Code: ../lambdas/ingest_scryfall/
+      Role: !GetAtt IngestScryfallRole.Arn
+      MemorySize: 512
+      Timeout: 300
+      Environment:
+        Variables:
+          SOR_BUCKET: !ImportValue mtgo-sor-bucket
+      Tags:
+        - { Key: Project, Value: mtgo }
+
+Outputs:
+  IngestScryfallArn:
+    Value: !GetAtt IngestScryfall.Arn
+    Export: { Name: mtgo-ingest-scryfall-arn }

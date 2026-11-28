@@ -79,6 +79,12 @@ play with, not to give investment advice. Evaluated in this order:
 
 All prices are the stores' **sell** prices (what you pay), in Tix.
 
+## Data platform (AWS)
+
+The market history (prices of every MTGO printing and what the Challenges play) is being moved to a
+serverless data lake on AWS: see [pipeline/README.md](pipeline/README.md). This local app keeps what is
+personal: the wishlist, the collection and the purchase ledger.
+
 ## Getting started
 
 Requires **Python 3.8+**. No third-party packages.

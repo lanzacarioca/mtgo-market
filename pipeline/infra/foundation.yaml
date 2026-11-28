@@ -1,0 +1,198 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  MTGO Market data platform - foundation: the SOR (system of record, raw data as received) and
+  SOT (system of truth, cleaned and modeled data) buckets, the Glue Data Catalog databases,
+  the Athena workgroup and a monthly cost budget. Long-lived resources only: the stacks with code
+  (ingestion, transform) change often and are deployed separately.
+
+Parameters:
+  BudgetEmail:
+    Type: String
+    Description: Email that receives the budget alert
+  BudgetLimitUsd:
+    Type: Number
+    Default: 1
+    Description: Monthly budget in USD; the alert fires when actual spend goes above it
+
+Resources:
+  # ---------- storage ----------
+  SorBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain          # raw data is the source of truth for reprocessing: never delete with the stack
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub mtgo-sor-${AWS::AccountId}
+      VersioningConfiguration: { Status: Enabled }
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+            BucketKeyEnabled: true
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      LifecycleConfiguration:
+        Rules:
+          # raw files are a 90-day safety net for reprocessing; the long-term history lives in the SOT tables
+          - Id: expire-raw-after-90-days
+            Status: Enabled
+            ExpirationInDays: 90
+          - Id: expire-old-versions
+            Status: Enabled
+            NoncurrentVersionExpiration: { NoncurrentDays: 30 }
+          - Id: remove-expired-delete-markers   # versioned bucket: expiration leaves delete markers behind
+            Status: Enabled
+            ExpiredObjectDeleteMarker: true
+          - Id: abort-incomplete-uploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload: { DaysAfterInitiation: 1 }
+      Tags:
+        - { Key: Project, Value: mtgo }
+        - { Key: Layer, Value: sor }
+
+  SotBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub mtgo-sot-${AWS::AccountId}
+      VersioningConfiguration: { Status: Enabled }
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+            BucketKeyEnabled: true
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-old-versions
+            Status: Enabled
+            NoncurrentVersionExpiration: { NoncurrentDays: 30 }
+          - Id: expire-athena-results    # query results are disposable
+            Status: Enabled
+            Prefix: athena-results/
+            ExpirationInDays: 7
+          - Id: abort-incomplete-uploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload: { DaysAfterInitiation: 1 }
+      Tags:
+        - { Key: Project, Value: mtgo }
+        - { Key: Layer, Value: sot }
+
+  # code and SQL the jobs run (deployed from git); kept apart from the data buckets
+  ArtifactsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub mtgo-artifacts-${AWS::AccountId}
+      VersioningConfiguration: { Status: Enabled }
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+            BucketKeyEnabled: true
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-old-versions
+            Status: Enabled
+            NoncurrentVersionExpiration: { NoncurrentDays: 30 }
+      Tags:
+        - { Key: Project, Value: mtgo }
+        - { Key: Layer, Value: artifacts }
+
+  # ---------- catalog ----------
+  SorDatabase:
+    Type: AWS::Glue::Database
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseInput:
+        Name: mtgo_sor
+        Description: Raw data as received from the sources (Scryfall, MTGJSON, mtgo.com)
+        LocationUri: !Sub s3://${SorBucket}/
+
+  SotDatabase:
+    Type: AWS::Glue::Database
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseInput:
+        Name: mtgo_sot
+        Description: Cleaned, typed and partitioned data (Parquet)
+        LocationUri: !Sub s3://${SotBucket}/
+
+  # ---------- query ----------
+  AthenaWorkGroup:
+    Type: AWS::Athena::WorkGroup
+    Properties:
+      Name: mtgo
+      Description: MTGO Market queries
+      State: ENABLED
+      RecursiveDeleteOption: true
+      WorkGroupConfiguration:
+        EnforceWorkGroupConfiguration: true
+        PublishCloudWatchMetricsEnabled: true
+        BytesScannedCutoffPerQuery: 1073741824   # 1 GB: a runaway query is cancelled instead of billed
+        ResultConfiguration:
+          OutputLocation: !Sub s3://${SotBucket}/athena-results/
+          EncryptionConfiguration: { EncryptionOption: SSE_S3 }
+      Tags:
+        - { Key: Project, Value: mtgo }
+
+  # ---------- cost guard ----------
+  MonthlyBudget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: mtgo-monthly
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit: { Amount: !Ref BudgetLimitUsd, Unit: USD }
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - { SubscriptionType: EMAIL, Address: !Ref BudgetEmail }
+        - Notification:              # early warning: the month is on track to go above the limit
+            NotificationType: FORECASTED
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - { SubscriptionType: EMAIL, Address: !Ref BudgetEmail }
+      ResourceTags:
+        - { Key: Project, Value: mtgo }
+
+Outputs:
+  SorBucketName:
+    Value: !Ref SorBucket
+    Export: { Name: mtgo-sor-bucket }
+  SotBucketName:
+    Value: !Ref SotBucket
+    Export: { Name: mtgo-sot-bucket }
+  ArtifactsBucketName:
+    Value: !Ref ArtifactsBucket
+    Export: { Name: mtgo-artifacts-bucket }
+  SorDatabaseName:
+    Value: !Ref SorDatabase
+    Export: { Name: mtgo-sor-database }
+  SotDatabaseName:
+    Value: !Ref SotDatabase
+    Export: { Name: mtgo-sot-database }
+  AthenaWorkGroupName:
+    Value: !Ref AthenaWorkGroup
+    Export: { Name: mtgo-athena-workgroup }

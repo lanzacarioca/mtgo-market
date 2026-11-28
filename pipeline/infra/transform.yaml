@@ -1,0 +1,169 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  MTGO Market data platform - transformation: the Glue jobs that read the SOR and MERGE into the
+  Iceberg tables of the SOT, and the IAM role they run as (least privilege).
+
+Resources:
+  GlueJobRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: mtgo-glue-job
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: glue.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSGlueServiceRole   # logs, metrics, Glue service basics
+      Policies:
+        - PolicyName: mtgo-data-access
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadSor                      # the job never writes the raw layer
+                Effect: Allow
+                Action: [s3:GetObject, s3:ListBucket]
+                Resource:
+                  - !Sub
+                    - arn:aws:s3:::${B}
+                    - { B: !ImportValue mtgo-sor-bucket }
+                  - !Sub
+                    - arn:aws:s3:::${B}/*
+                    - { B: !ImportValue mtgo-sor-bucket }
+              - Sid: ReadArtifacts
+                Effect: Allow
+                Action: [s3:GetObject, s3:ListBucket]
+                Resource:
+                  - !Sub
+                    - arn:aws:s3:::${B}
+                    - { B: !ImportValue mtgo-artifacts-bucket }
+                  - !Sub
+                    - arn:aws:s3:::${B}/*
+                    - { B: !ImportValue mtgo-artifacts-bucket }
+              - Sid: ReadWriteSot                 # tables, staging and Athena results
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:ListBucket,
+                         s3:GetBucketLocation, s3:AbortMultipartUpload, s3:ListMultipartUploadParts]
+                Resource:
+                  - !Sub
+                    - arn:aws:s3:::${B}
+                    - { B: !ImportValue mtgo-sot-bucket }
+                  - !Sub
+                    - arn:aws:s3:::${B}/*
+                    - { B: !ImportValue mtgo-sot-bucket }
+              - Sid: CatalogMtgoSot                # only the SOT database and its tables
+                Effect: Allow
+                Action: [glue:GetDatabase, glue:GetTable, glue:GetTables, glue:CreateTable, glue:UpdateTable,
+                         glue:DeleteTable, glue:GetPartitions, glue:BatchCreatePartition]
+                Resource:
+                  - !Sub arn:aws:glue:${AWS::Region}:${AWS::AccountId}:catalog
+                  - !Sub arn:aws:glue:${AWS::Region}:${AWS::AccountId}:database/mtgo_sot
+                  - !Sub arn:aws:glue:${AWS::Region}:${AWS::AccountId}:table/mtgo_sot/*
+              - Sid: AthenaMtgoWorkgroup
+                Effect: Allow
+                Action: [athena:StartQueryExecution, athena:GetQueryExecution, athena:GetQueryResults,
+                         athena:StopQueryExecution, athena:GetWorkGroup]
+                Resource: !Sub arn:aws:athena:${AWS::Region}:${AWS::AccountId}:workgroup/mtgo
+      Tags:
+        - { Key: Project, Value: mtgo }
+
+  # One-time history seed from MTGJSON. 1 DPU (16 GB): the source files are 1-2 GB JSON objects.
+  SeedMtgjsonJob:
+    Type: AWS::Glue::Job
+    Properties:
+      Name: mtgo-seed-mtgjson
+      Description: One-time MTGJSON history seed (SOR -> SOT prices and cards)
+      Role: !GetAtt GlueJobRole.Arn
+      Command:
+        Name: pythonshell
+        PythonVersion: "3.9"
+        ScriptLocation: !Sub
+          - s3://${B}/glue/seed_mtgjson.py
+          - { B: !ImportValue mtgo-artifacts-bucket }
+      MaxCapacity: 1
+      MaxRetries: 0
+      Timeout: 60                      # minutes: fail fast instead of billing a stuck job
+      ExecutionProperty: { MaxConcurrentRuns: 1 }
+      DefaultArguments:
+        library-set: analytics         # pandas, pyarrow, boto3 preinstalled
+        --additional-python-modules: ijson==3.3.0
+        --extra-py-files: !Sub
+          - s3://${B}/glue/athena.py
+          - { B: !ImportValue mtgo-artifacts-bucket }
+        --sor_bucket: !ImportValue mtgo-sor-bucket
+        --sot_bucket: !ImportValue mtgo-sot-bucket
+        --artifacts_bucket: !ImportValue mtgo-artifacts-bucket
+        --workgroup: !ImportValue mtgo-athena-workgroup
+        --ingest_date: "2026-11-27"
+        --enable-job-insights: "false"
+      Tags:
+        Project: mtgo
+
+  # Daily Scryfall file -> cards and prices. The file is streamed line by line: 1/16 DPU is enough.
+  LoadScryfallJob:
+    Type: AWS::Glue::Job
+    Properties:
+      Name: mtgo-load-scryfall
+      Description: Daily Scryfall bulk file (SOR -> SOT cards and prices)
+      Role: !GetAtt GlueJobRole.Arn
+      Command:
+        Name: pythonshell
+        PythonVersion: "3.9"
+        ScriptLocation: !Sub
+          - s3://${B}/glue/load_scryfall.py
+          - { B: !ImportValue mtgo-artifacts-bucket }
+      MaxCapacity: 0.0625
+      MaxRetries: 0
+      Timeout: 30
+      ExecutionProperty: { MaxConcurrentRuns: 1 }
+      DefaultArguments:
+        library-set: analytics
+        --extra-py-files: !Sub
+          - s3://${B}/glue/athena.py
+          - { B: !ImportValue mtgo-artifacts-bucket }
+        --sor_bucket: !ImportValue mtgo-sor-bucket
+        --sot_bucket: !ImportValue mtgo-sot-bucket
+        --artifacts_bucket: !ImportValue mtgo-artifacts-bucket
+        --workgroup: !ImportValue mtgo-athena-workgroup
+        --ingest_date: "2026-11-28"
+        --enable-job-insights: "false"
+      Tags:
+        Project: mtgo
+
+  # MTGO Challenges -> deck_cards. Small files: the minimum capacity (1/16 DPU) is enough.
+  LoadChallengesJob:
+    Type: AWS::Glue::Job
+    Properties:
+      Name: mtgo-load-challenges
+      Description: MTGO Challenge decklists (SOR -> SOT deck_cards)
+      Role: !GetAtt GlueJobRole.Arn
+      Command:
+        Name: pythonshell
+        PythonVersion: "3.9"
+        ScriptLocation: !Sub
+          - s3://${B}/glue/load_challenges.py
+          - { B: !ImportValue mtgo-artifacts-bucket }
+      MaxCapacity: 0.0625
+      MaxRetries: 0
+      Timeout: 30
+      ExecutionProperty: { MaxConcurrentRuns: 1 }
+      DefaultArguments:
+        library-set: analytics
+        --extra-py-files: !Sub
+          - s3://${B}/glue/athena.py
+          - { B: !ImportValue mtgo-artifacts-bucket }
+        --sor_bucket: !ImportValue mtgo-sor-bucket
+        --sot_bucket: !ImportValue mtgo-sot-bucket
+        --artifacts_bucket: !ImportValue mtgo-artifacts-bucket
+        --workgroup: !ImportValue mtgo-athena-workgroup
+        --dataset: challenges
+        --ingest_date: "2026-11-27"
+        --enable-job-insights: "false"
+      Tags:
+        Project: mtgo
+
+Outputs:
+  GlueJobRoleArn:
+    Value: !GetAtt GlueJobRole.Arn
+    Export: { Name: mtgo-glue-job-role-arn }
