@@ -41,8 +41,16 @@ td.nm{font-weight:500} td.nm small{display:block;color:var(--muted);font-weight:
 .b-dropping{background:var(--amber-bg);color:var(--amber)} .b-cheap{background:var(--neutral-bg);color:var(--muted)}
 .chip{font-size:11px;font-weight:500;color:var(--fg2);background:var(--neutral-bg);border-radius:4px;padding:1px 6px;margin-right:4px;white-space:nowrap}
 .opps{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
-.opp{background:var(--surface);border-radius:12px;box-shadow:var(--shadow);padding:14px;display:flex;gap:12px}
-.opp img{width:78px;border-radius:5px;flex:none} .opp h4{margin:0 0 2px;font-size:14px} .opp .px{font-size:20px;font-weight:600;margin:6px 0 2px}
+.opp{background:var(--surface);border-radius:12px;box-shadow:var(--shadow);padding:16px;display:flex;flex-direction:column;gap:12px}
+.opp-head{display:flex;gap:14px} .opp img{width:100px;border-radius:5px;flex:none;align-self:flex-start;cursor:zoom-in}
+.opp h4{margin:0 0 2px;font-size:15px} .opp .px{font-size:24px;font-weight:600;margin:8px 0 2px}
+.chips{display:flex;flex-wrap:wrap;gap:4px} .chips .chip{margin:0}
+.chartbox{border-top:1px solid var(--line2);padding-top:10px}
+.chart{width:100%;height:86px;display:block} .chart path{fill:none;stroke-width:1.8}
+.chart.up path{stroke:var(--up)} .chart.down path{stroke:var(--down)} .chart.flat path{stroke:var(--muted)}
+.chart .med{stroke:var(--muted);stroke-dasharray:4 4;stroke-width:1;vector-effect:non-scaling-stroke}
+.chart-legend{display:flex;justify-content:space-between;gap:8px;font-size:11.5px;color:var(--muted);margin-top:4px}
+.dash{display:inline-block;width:14px;border-top:1px dashed var(--muted);vertical-align:middle}
 .opp .px small{font-size:12px;color:var(--muted)}
 .rng{position:relative;width:110px;height:6px;border-radius:3px;background:var(--neutral-bg)}
 .rng i{position:absolute;top:-3px;width:12px;height:12px;border-radius:50%;background:var(--accent);border:2px solid var(--surface);transform:translateX(-6px)}

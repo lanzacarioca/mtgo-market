@@ -103,6 +103,18 @@ function spark(pts) {
   const cls = v.at(-1) > v[0] * 1.02 ? "up" : v.at(-1) < v[0] * 0.98 ? "down" : "flat";
   return `<svg class="spark ${cls}" viewBox="0 0 ${W} ${H}"><path d="${d}"/></svg>`;
 }
+// bigger 90-day chart for the opportunity cards: price line, 12-month median (dashed), low/high labels
+function chart(pts, median) {
+  if (!pts || pts.length < 2) return '<div class="muted" style="font-size:12px">no history yet</div>';
+  const v = pts.map(p => p[1]), lo = Math.min(...v, median ?? Infinity), hi = Math.max(...v, median ?? -Infinity);
+  const W = 300, H = 86, pad = 4, y = t => (H - pad - (hi > lo ? (t - lo) / (hi - lo) : .5) * (H - 2 * pad)).toFixed(1);
+  const d = v.map((t, i) => `${i ? "L" : "M"}${(i / (v.length - 1) * W).toFixed(1)},${y(t)}`).join("");
+  const cls = v.at(-1) > v[0] * 1.02 ? "up" : v.at(-1) < v[0] * 0.98 ? "down" : "flat";
+  return `<svg class="chart ${cls}" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+    ${median != null ? `<line x1="0" x2="${W}" y1="${y(median)}" y2="${y(median)}" class="med"/>` : ""}
+    <path d="${d}" vector-effect="non-scaling-stroke"/></svg>
+    <div class="chart-legend"><span>${esc(pts[0][0].slice(5))}</span><span>low ${f2(Math.min(...v))} · high ${f2(Math.max(...v))}${median != null ? ` · <i class="dash"></i> 12m median ${f2(median)}` : ""}</span><span>${esc(pts.at(-1)[0].slice(5))}</span></div>`;
+}
 const printing = s => s.set_code ? `${esc(s.set_code)}${s.set_name && s.set_name !== s.set_code ? " · " + esc(s.set_name) : ""}` : "";
 
 // ---------------------------------------------------------------- small UI helpers
@@ -173,11 +185,12 @@ function renderTrader() {
       ${Object.entries(FORMATS).map(([k, v]) => `<option value="${k}"${k === fmt ? " selected" : ""}>${v}</option>`).join("")}</select></div></div>
   </div>
   <h2 class="sec">Buy opportunities</h2>
-  <div class="opps">${top.map(c => `<article class="opp"><img src="${esc(c.image_url)}" alt="" loading="lazy" data-img="${esc(c.image_url)}">
+  <div class="opps">${top.map(c => `<article class="opp"><div class="opp-head"><img src="${esc(c.image_url)}" alt="" loading="lazy" data-img="${esc(c.image_url)}">
     <div><h4>${esc(c.card_name)} ${starBtn(c.card_name)}</h4><div class="muted">${printing(c)}</div>
     <div class="px">${f2(c.tix)} <small>Tix</small></div><div>${pct(c.vs_median_pct, true)} <span class="muted">vs median</span></div>
-    <div style="margin-top:6px">${badge(c.sig)}</div><div style="margin-top:6px">${chips(c)}</div>
-    <div style="margin-top:6px">${spark(MARKET.series[c.catid])}</div></div></article>`).join("") || '<p class="muted">No staple has a good price today.</p>'}</div>
+    <div style="margin-top:6px">${badge(c.sig)}</div></div></div>
+    <div class="chips">${chips(c)}</div>
+    <div class="chartbox">${chart(MARKET.series[c.catid], c.median_12m)}</div></article>`).join("") || '<p class="muted">No staple has a good price today.</p>'}</div>
   ${rising.length ? `<h2 class="sec">Rising demand</h2><section class="panel"><p class="notes" style="padding:0 16px">Played more than in the 30 days before (at least +3 points) and not expensive yet: demand tends to move the price next.</p>
   <div class="tw"><table><thead><tr><th>Card</th><th>Format</th><th class="n">Play rate</th><th class="n">Change</th><th class="n">Price</th><th class="n">vs median</th><th>Signal</th></tr></thead><tbody>
   ${rising.map(c => `<tr><td class="nm" data-img="${esc(c.image_url)}">${starBtn(c.card_name)} ${esc(c.card_name)}<small>${printing(c)}</small></td><td>${FORMATS[c.format]}</td>
