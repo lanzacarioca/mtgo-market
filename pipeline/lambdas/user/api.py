@@ -1,7 +1,8 @@
 """Lambda - the user API (API Gateway HTTP API, payload v2). Every route requires a Cognito JWT,
 checked by the API Gateway authorizer before this code runs.
 
-  GET  /me                      wishlist, collection, ledger lots, positions and private price series
+  GET  /me                      wishlist, collection, ledger lots, positions, private price series
+                                and the portfolio value history
   PUT  /wishlist                {card, qty}            qty 0 removes the card
   GET  /wishlist.dek            the wishlist as an MTGO deck file, on the cheapest tradeable printings
   POST /lots/paid               {card, qty, price}     confirm what you paid (or record it ahead)
@@ -41,13 +42,18 @@ def body(event):
         return {}
 
 
+def derived(name, default):
+    """A private file written by build-site (missing until its first run)."""
+    try:
+        return json.loads(s3.get_object(Bucket=UPLOAD_BUCKET, Key=f"derived/{name}.json")["Body"].read())
+    except s3.exceptions.NoSuchKey:
+        return default
+
+
 def get_me():
     lots = items("LOT")
     pos, realized = ledger.positions(lots)
-    try:
-        series = json.loads(s3.get_object(Bucket=UPLOAD_BUCKET, Key="derived/series.json")["Body"].read())
-    except s3.exceptions.NoSuchKey:
-        series = {}
+    series = derived("series", {})
     meta = next(iter(items("META")), {})
     cards, prices = site_json("cards"), site_json("prices")
     return {
@@ -61,6 +67,7 @@ def get_me():
         "positions": {str(k): v for k, v in pos.items()},
         "realized": realized,
         "series": series,
+        "portfolio_history": derived("portfolio_history", []),
         "collection_uploaded_at": meta.get("uploaded_at"),
     }
 

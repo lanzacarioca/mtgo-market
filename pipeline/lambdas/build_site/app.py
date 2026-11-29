@@ -6,6 +6,7 @@
              s3://<site>/data/cards.json    cheapest tradeable printing of every card (wishlist lookups)
              s3://<site>/data/prices.json   current price stats of every printing (portfolio by CatID)
      private s3://<user>/derived/series.json 90-day series of the cards you want or own
+             s3://<user>/derived/portfolio_history.json  daily value of today's holdings, up to 12 months
    Nothing personal goes to the site bucket: your wishlist and collection only shape the private file.
 
 Results are read straight from the CSV Athena writes to S3 (much faster than paging GetQueryResults).
@@ -90,6 +91,31 @@ def series(catids):
     return out
 
 
+TICKET = 1   # Event Ticket: the currency itself, always 1 Tix
+
+
+def portfolio_history(holdings, days=365):
+    """Daily value of what you hold today, priced on each past day: [[date, tix], ...] up to `days` back.
+    A printing with no price on a day keeps its last known price (its first one, before it was listed),
+    so the curve moves with the market only, never because a card enters or leaves the data."""
+    held = {c: q for c, q in holdings.items() if c != TICKET and q > 0}
+    tickets = holdings.get(TICKET, 0)
+    if not held:
+        return []
+    ids = ",".join(str(int(c)) for c in sorted(held))
+    by_day, first = {}, {}
+    for r in rows(f"""SELECT catid, cast(price_date AS varchar) AS d, tix FROM mtgo_sot.prices
+                      WHERE price_date > current_date - INTERVAL '{int(days)}' DAY AND catid IN ({ids})
+                        AND tix IS NOT NULL ORDER BY price_date"""):
+        by_day.setdefault(r["d"], {})[r["catid"]] = r["tix"]
+        first.setdefault(r["catid"], r["tix"])
+    last, out = dict(first), []
+    for d in sorted(by_day):
+        last.update(by_day[d])
+        out.append([d, round(sum(last.get(c, 0) * q for c, q in held.items()) + tickets, 2)])
+    return out
+
+
 STAT_COLS = ("tix", "change_7d_pct", "change_30d_pct", "vs_median_pct", "range_pct", "pct", "sma30",
              "sma30_prev", "low_12m", "median_12m", "high_12m", "days")
 
@@ -128,9 +154,14 @@ def handler(event, context):
     by_name = {r["name"]: r["catid"] for r in cards}
     by_front = {r["front_name"]: r["catid"] for r in cards}
     wanted = {by_name.get(w["SK"]) or by_front.get(w["SK"]) for w in query_items("WISH")}
-    owned = {int(c["SK"]) for c in query_items("COLL")}
-    mine = (wanted | owned) - {None}
+    holdings = {}
+    for c in query_items("COLL"):
+        holdings[int(c["SK"])] = holdings.get(int(c["SK"]), 0) + int(c["qty"])
+    mine = (wanted | set(holdings)) - {None}
     put_json(USER_BUCKET, "derived/series.json", series(mine), max_age=0)
+    history = portfolio_history(holdings)
+    put_json(USER_BUCKET, "derived/portfolio_history.json", history, max_age=0)
 
-    print(f"staples {len(staples)}, cards {len(cards)}, printings {len(prices)}, personal series {len(mine)}")
+    print(f"staples {len(staples)}, cards {len(cards)}, printings {len(prices)}, personal series {len(mine)}, "
+          f"portfolio history {len(history)} days")
     return {"staples": len(staples), "cards": len(cards), "printings": len(prices)}

@@ -291,6 +291,50 @@ function renderWishlist() {
 }
 
 // ---------------------------------------------------------------- Portfolio tab
+// value history: today's holdings priced on each past day; range buttons cut the series (12M = all there is)
+const RANGES = [["1M", 30], ["3M", 91], ["6M", 182], ["12M", 365]];
+let pfRange = "12M";
+const rangeDays = () => RANGES.find(r => r[0] === pfRange)[1];
+function inRange(all) {
+  const cut = new Date(Date.parse(all.at(-1)[0]) - rangeDays() * 864e5).toISOString().slice(0, 10);
+  return all.filter(p => p[0] > cut);
+}
+function historyChart(all) {
+  if (!all || all.length < 2) return '<div class="empty">The value history appears after the next daily run.</div>';
+  const days = rangeDays(), pts = inRange(all), v = pts.map(p => p[1]);
+  if (pts.length < 2) return '<div class="empty">Not enough days in this range yet.</div>';
+  const lo = Math.min(...v), hi = Math.max(...v), W = 1000, H = 220, pad = 10;
+  const x = i => i / (v.length - 1) * W, y = t => H - pad - (hi > lo ? (t - lo) / (hi - lo) : .5) * (H - 2 * pad);
+  const line = v.map((t, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(t).toFixed(1)}`).join("");
+  const chg = v.at(-1) - v[0], cls = chg > v[0] * 0.02 ? "up" : chg < -v[0] * 0.02 ? "down" : "flat";
+  const short = all.length < days * 0.9;   // less history than the range asks for
+  return `<div class="hist-head"><div><span class="hv">${f2(v.at(-1))} <small>Tix</small></span>
+      <span class="${cls === "flat" ? "muted" : cls}">${chg >= 0 ? "+" : "−"}${f2(Math.abs(chg))} (${pct(v[0] ? chg / v[0] * 100 : null)})</span>
+      <span class="muted">since ${esc(pts[0][0])}</span></div>
+      <div class="seg">${RANGES.map(([k]) => `<button class="btn sm${k === pfRange ? " on" : ""}" data-range="${k}">${k}</button>`).join("")}</div></div>
+    <div class="hist" data-n="${pts.length}">
+      <svg class="chart big ${cls}" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+        <path class="area" d="${line}L${W},${H}L0,${H}Z"/><path d="${line}" vector-effect="non-scaling-stroke"/>
+        <line class="cross" y1="0" y2="${H}" vector-effect="non-scaling-stroke" hidden/></svg>
+      <div class="hist-tip" hidden></div></div>
+    <div class="chart-legend"><span>${esc(pts[0][0])}</span><span>low ${f2(lo)} · high ${f2(hi)}${short ? ` · history starts ${esc(all[0][0])} (${all.length} days so far)` : ""}</span><span>${esc(pts.at(-1)[0])}</span></div>`;
+}
+function bindHistory(el, all) {
+  el.querySelectorAll("[data-range]").forEach(b => b.addEventListener("click", () => {
+    pfRange = b.dataset.range; $("#pf-hist").innerHTML = historyChart(all); bindHistory(el, all); }));
+  const box = $(".hist", el); if (!box) return;
+  const pts = inRange(all), cross = $(".cross", box), tip = $(".hist-tip", box);
+  box.addEventListener("mousemove", e => {
+    const r = box.getBoundingClientRect(), i = Math.round(Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * (pts.length - 1));
+    const px = i / (pts.length - 1) * 1000;
+    cross.setAttribute("x1", px); cross.setAttribute("x2", px); cross.hidden = false;
+    tip.innerHTML = `<b>${f2(pts[i][1])}</b> Tix<br><span class="muted">${esc(pts[i][0])}</span>`; tip.hidden = false;
+    const left = i / (pts.length - 1) * r.width;
+    tip.style.left = Math.min(r.width - tip.offsetWidth, Math.max(0, left - tip.offsetWidth / 2)) + "px";
+  });
+  box.addEventListener("mouseleave", () => { cross.hidden = true; tip.hidden = true; });
+}
+
 function renderPortfolio() {
   POP.clear();
   const el = $("#tab-portfolio");
@@ -316,6 +360,8 @@ function renderPortfolio() {
     <div class="tile"><div class="tl">Collection</div><div style="margin-top:8px"><button class="btn primary" id="up">Upload Full Trade List.dek</button>
       <input type="file" id="up-f" accept=".dek" hidden></div><div class="tsub">last upload: ${esc(ME.collection_uploaded_at || "never")}</div></div>
   </div>
+  <h2 class="sec">Value history</h2>
+  <section class="panel"><div id="pf-hist" class="hist-box">${historyChart(ME.portfolio_history)}</div></section>
   <h2 class="sec">Record a purchase</h2>
   <section class="panel"><div class="form"><input class="q" id="pd-card" placeholder="Card name" style="width:260px">
     <input class="q" id="pd-qty" type="number" min="1" value="1" style="width:70px"><input class="q" id="pd-price" type="number" step="0.001" min="0" placeholder="Tix each" style="width:110px">
@@ -335,7 +381,8 @@ function renderPortfolio() {
     <td class="n" data-v="${r.pnl ?? ""}">${r.pnl == null ? '<span class="muted">–</span>' : signed(r.pnl) + " " + pct(r.pnlPct)}</td></tr>`).join("")}
   </tbody></table></div></section>
   <p class="notes">Value = today's Cardhoarder sell price of each exact printing. Profit = today's price minus what the copies still held cost
-  (oldest copies leave first when you sell or trade). Event Tickets count 1 Tix each.</p>`;
+  (oldest copies leave first when you sell or trade). Event Tickets count 1 Tix each.
+  Value history: what the cards you hold today were worth on each past day (not what you held then).</p>`;
 
   $("#up").addEventListener("click", () => $("#up-f").click());
   $("#up-f").addEventListener("change", async e => {
@@ -360,7 +407,7 @@ function renderPortfolio() {
   }));
   $("#pf-q").addEventListener("input", e => { const q = e.target.value.toLowerCase();
     [...$("#pf").tBodies[0].rows].forEach(r => r.hidden = !r.cells[0].textContent.toLowerCase().includes(q)); });
-  sortable($("#pf")); cardPopup(el);
+  sortable($("#pf")); cardPopup(el); bindHistory(el, ME.portfolio_history || []);
 }
 
 // ---------------------------------------------------------------- boot
