@@ -11,3 +11,4 @@ __pycache__/
 
 # Partial downloads
 *.part
+.pytest_cache/
