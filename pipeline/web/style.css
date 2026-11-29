@@ -78,3 +78,12 @@ td.nm{font-weight:500} td.nm small{display:block;color:var(--muted);font-weight:
 .panel.open{overflow:visible}
 table.wide td.nm{min-width:240px} .nmrow{display:flex;align-items:flex-start;gap:6px} .nmrow .star{margin-top:-1px}
 table.wide td .chips{max-width:300px}
+.hist-box{padding:14px 16px}
+.hist-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px}
+.hist-head .hv{font-size:20px;font-weight:600;margin-right:10px} .hist-head .muted{margin-left:8px;font-size:12.5px}
+.seg{display:flex;gap:4px} .seg .btn.on{border-color:var(--accent);color:var(--accent)}
+.hist{position:relative} .chart.big{height:220px}
+.chart .area{stroke:none;opacity:.08} .chart.up .area{fill:var(--up)} .chart.down .area{fill:var(--down)} .chart.flat .area{fill:var(--muted)}
+.chart .cross{stroke:var(--muted);stroke-width:1;stroke-dasharray:3 3}
+.hist-tip{position:absolute;top:0;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:4px 8px;
+ font-size:12.5px;box-shadow:var(--shadow);pointer-events:none;white-space:nowrap}
